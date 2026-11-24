@@ -10,6 +10,10 @@ experiment notes only.
 |--------|--------------|
 | `deploy-inkling.sh` | Serve Thinking Machines' Inkling-2-Mini (looped MoE) on a DGX Spark with SGLang: single-replica TP=1 topology, tuned page-size, MoE fusion, optional DSpark or DFlash 2 speculative decoding. |
 
+## Contributing recipes
+
+Deployment scripts for AI models that go on the DGX Sparks belong in this repo — as long as they contain no private or sensitive data (no credentials, hosts with real IPs/accounts, internal paths or logs).
+
 ## Quick start
 
 ```bash
