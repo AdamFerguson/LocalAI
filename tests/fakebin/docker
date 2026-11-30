@@ -1,0 +1,22 @@
+#!/bin/bash
+# Fake docker for the hermetic smoke test (tests/smoke.sh). Records the
+# invocation to $SMOKE_LOG and emulates the handful of subcommands the
+# recipe calls. Never installed outside tests/.
+cmd="$1"; shift || true
+if [[ -n "${SMOKE_LOG:-}" ]]; then
+  echo "FAKE-DOCKER $cmd: $*" >> "$SMOKE_LOG"
+fi
+case "$cmd" in
+  run)      echo "FAKE-DOCKER run: $*" >&2 ;;
+  ps)       echo "inkling" ;;
+  image)
+    case "$*" in
+      *inspect*) echo "arm64" ;;
+      *) echo ok ;;
+    esac ;;
+  info)     echo ok ;;
+  logs)     echo "context_len=262144"; echo "max_total_num_tokens=2371200" ;;
+  rm|stop|kill) exit 0 ;;
+  *)        echo ok ;;
+esac
+exit 0

@@ -1,0 +1,4 @@
+#!/bin/bash
+# Fake free for the hermetic smoke test (tests/smoke.sh).
+echo "               total        used        free      shared  buff/cache   available"
+echo "Mem:          128        40        25          2          20           95"

@@ -10,9 +10,29 @@ experiment notes only.
 |--------|--------------|
 | `deploy-inkling.sh` | Serve Thinking Machines' Inkling-2-Mini (looped MoE) on a DGX Spark with SGLang: single-replica TP=1 topology, tuned page-size, MoE fusion, optional DSpark or DFlash 2 speculative decoding. |
 
+## Makefile
+
+The root `Makefile` wraps the recipe for the common commands — `make up`,
+`make up-overlay`, `make up-dflash`, `make dry-run`, `make status`, `make verify`,
+`make logs`, `make stop`, `make test`. `ARGS` is forwarded, so:
+
+```bash
+make up-overlay ARGS="--ctx 360000 --graph-bs 16 --max-running-requests 8"
+```
+
+## tests/
+
+`make test` runs a hermetic smoke test (no docker, no GPU, no network):
+`bash -n`, `--dry-run` assertions for the tuned/agents/overlay/overlay-dflash
+profiles, guards (`--profile` + `--overlay` refusal), and fake-docker `up` runs
+verifying the container command (entrypoint, dfpolicy cap, `/draft` mount).
+Fixtures and fakebin live in `tests/fixtures/` and `tests/fakebin/`; the stub
+overlay and drafter in `tests/fixtures/` are test-only and never loaded in
+production.
+
 ## Contributing recipes
 
-Deployment scripts for AI models that go on the DGX Sparks belong in this repo — as long as they contain no private or sensitive data (no credentials, hosts with real IPs/accounts, internal paths or logs).
+Deployment scripts for AI models that go on the DGX Sparks belong in this repo — as long as they contain no private or sensitive data (no credentials, hosts with real IPs/accounts, internal paths or logs). New recipes: **one file in `recipes/` per model** with a shared CLI interface (`up`/`down`/`status`/`verify`/`diag`/`pool` + `--dry-run` + `--wait`, env overrides for port/memfrac/ctx/image), wire it into the `Makefile` the same way `deploy-inkling.sh` is, and add a `tests/` smoke check.
 
 ## Quick start
 
