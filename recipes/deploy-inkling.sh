@@ -53,6 +53,21 @@
 # The pool size printed after startup is authoritative — the script warns if
 # --ctx exceeds it.
 #
+# Overlay profile (--overlay): knapcio's SGLang speed overlays (24 import-time
+# packages for the sglang inkling-2-mini image) — verify-width cap with
+# dead-row expert skip, block verification, pico 12-bit BF16 GEMVs and
+# certified greedy heads, GB10 MoE tile tables, packed 12-bit global KV store
+# (~2.4M tokens), fused relative-bias prefill attention with glue fusion /
+# loop-bank hoist / sliding-window prologue / sink gate, split-KV verify
+# attention, NVFP4 scale codes, padding-row expert skip, DFlash2 prefix-tail /
+# snapshots / prompt-copy agent levers and the stock tuned flags. Same class
+# of optimizations as the TensorFold recipe's patches 0031-0037 / 0042 (those
+# ideas were borrowed from knapcio's recipe; TensorFold rebuilt them in its
+# own engine). The overlays are pinned to knapcio's image digest and refuse
+# to load on a mismatched image (fail closed at start-up). This path is NOT
+# re-measured in this repo — gate on a deterministic completion + a benchmark
+# before trusting it in production.
+#
 # Usage:
 #   ./deploy-inkling.sh up                     # tuned replica on this node
 #   ./deploy-inkling.sh up --vendor            # vendor cookbook cell verbatim
@@ -62,6 +77,11 @@
 #   ./deploy-inkling.sh up --no-dspark --text-only
 #   ./deploy-inkling.sh up --dflash               # Inco DFlash 2 drafter (TP1-only; H200-only numbers)
 #   ./deploy-inkling.sh up --dflash --text-only          # text-only + DFlash
+#   ./deploy-inkling.sh up --overlay              # overlay profile (pinned image, page 128, packed KV, DSpark)
+#   ./deploy-inkling.sh up --overlay --dflash    # overlay profile + DFlash2 drafter (TP1-only)
+#   ./deploy-inkling.sh up --overlay --no-kv12s  # overlay profile, stock BF16 KV store
+#   ./deploy-inkling.sh up --overlay --no-dspark # overlay profile without speculative decoding
+#   ./deploy-inkling.sh up --overlay --dry-run   # print the overlay command only
 #   ./deploy-inkling.sh up --drop-caches       # after a big download, if alloc fails
 #   ./deploy-inkling.sh up --role head  --master-addr 169.254.10.1 --iface enp1s0f1np1 --hca rocep1s0f1
 #   ./deploy-inkling.sh up --role worker --master-addr 169.254.10.1 --iface enp1s0f1np1 --hca rocep1s0f1
@@ -77,6 +97,14 @@
 set -euo pipefail
 
 NAME="${NAME:-inkling}"
+# user-set tracking — overlay defaults fill only the knobs the user left alone
+USER_IMAGE=0; USER_PAGE=0; USER_MEMFRAC=0; USER_GRAPH_BS=0; USER_MAX_RUNNING=0; USER_KV12S=0
+[[ -n "${IMAGE+x}" ]]       && USER_IMAGE=1
+[[ -n "${PAGE+x}" ]]        && USER_PAGE=1
+[[ -n "${MEMFRAC+x}" ]]     && USER_MEMFRAC=1
+[[ -n "${GRAPH_BS+x}" ]]    && USER_GRAPH_BS=1
+[[ -n "${MAX_RUNNING+x}" ]] && USER_MAX_RUNNING=1
+[[ -n "${KV12S+x}" ]]       && USER_KV12S=1
 IMAGE="${IMAGE:-lmsysorg/sglang:inkling-2-mini}"
 MODEL="${MODEL:-thinkingmachines/Inkling-2-Mini}"
 SERVED_NAME="${SERVED_NAME:-inkling-2-mini}"
@@ -112,6 +140,25 @@ METRICS="${METRICS:-1}"
 EP_FLAG="${EP_FLAG:---ep}"          # older SGLang builds use --ep-size
 DROP_CACHES=0
 DRY_RUN=0
+PROFILE_USED=0
+VENDOR=0
+
+# ---------- overlay profile (knapcio's SGLang speed overlays) ----------
+# Opt-in. Defaults mirror knapcio's launch.sh (v2.9.x): the overlays are
+# import-time patches for the stock sglang inkling-2-mini image, mounted
+# read-only and verified fail-closed at start-up. They refuse to load on a
+# mismatched image, so the overlay pins the image to knapcio's digest.
+OVERLAY="${OVERLAY:-0}"
+OVERLAY_DIR="${OVERLAY_DIR:-$CACHE/overlay}"
+OVERLAY_COMMIT="${OVERLAY_COMMIT:-426bc928f46a245212f72f2dfe776283b80307da}"  # knapcio main, Nov 2026
+OV_DEFAULT_IMAGE="${OV_DEFAULT_IMAGE:-lmsysorg/sglang@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de}"
+KV12S="${KV12S:-0}"                 # packed global KV store (knapcio "KV12S"). Use --no-kv12s for the stock BF16 store
+DFLASH2_DIR="${DFLASH2_DIR:-$CACHE/Inkling-2-Mini-DFlash2}"
+DFLASH2_REVISION="${DFLASH2_REVISION:-4f9088ea66c21f2b99ed657d1941c306b03e84d2}"
+DFLASH2_SHA256="${DFLASH2_SHA256:-14223ae2f3aa1d661da67cf0143ec33070d952a6e28a119e6cec64fcc0bebe50 sglang_inkling_dflash2.py
+d094e435eb939e01fca6297f637c5af35e3da4b552f8e1ab0a181cd278a1cefa config.json
+217980ab00d116693fa5946df7bbfd967caf5fac1f529afd541fbd470ddb54ee model.safetensors}"
+LOAD_NOMMAP="${LOAD_NOMMAP:-0}"     # one-pass checkpoint read (large frees go straight back to the OS)
 
 log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -128,20 +175,23 @@ while [[ $# -gt 0 ]]; do
     --no-dspark)      DSPARK=0 ;;
     --text-only)      MULTIMODAL=0 ;;
     --ctx)            CTX="$2"; shift ;;
-    --memfrac)        MEMFRAC="$2"; shift ;;
+    --memfrac)        MEMFRAC="$2"; USER_MEMFRAC=1; shift ;;
     --profile)
+      PROFILE_USED=1
       case "$2" in
         default) CTX=262144;  MEMFRAC=0.45 ;;
         long)    CTX=475000;  MEMFRAC=0.55 ;;
         max)     CTX=1048576; MEMFRAC=0.68 ;;
-        agents)  CTX=360000;  MEMFRAC=0.85; GRAPH_BS=16; MAX_RUNNING=8 ;;
+        agents)  CTX=360000;  MEMFRAC=0.85; GRAPH_BS=16; MAX_RUNNING=8; USER_GRAPH_BS=1; USER_MAX_RUNNING=1 ;;
         *) die "profile must be default|long|max|agents" ;;
       esac
+      # a profile is an explicit user choice of ctx+memfrac (+knobs)
+      USER_MEMFRAC=1
       shift ;;
     --port)           PORT="$2"; shift ;;
     --name)           NAME="$2"; shift ;;
     --model)          MODEL="$2"; shift ;;
-    --image)          IMAGE="$2"; shift ;;
+    --image)          IMAGE="$2"; USER_IMAGE=1; shift ;;
     --role)           ROLE="$2"; shift ;;
     --tp)             TP="$2"; shift ;;
     --master-addr)    MASTER_ADDR="$2"; shift ;;
@@ -150,20 +200,58 @@ while [[ $# -gt 0 ]]; do
     --hca)            HCA="$2"; shift ;;
     --wait)           WAIT="$2"; shift ;;
     --attn)           ATTN="$2"; shift ;;
-    --page)           PAGE="$2"; shift ;;
-    --vendor)         PAGE=128; MOEFUSE=0; GRAPH_BS=0 ;;
+    --page)           PAGE="$2"; USER_PAGE=1; shift ;;
+    --vendor)         PAGE=128; MOEFUSE=0; GRAPH_BS=0; USER_PAGE=1; USER_GRAPH_BS=1; VENDOR=1 ;;
     --dflash)         DFLASH=1; DSPARK=0 ;;
     --no-dflash)      DFLASH=0 ;;
     --no-moe-fuse)    MOEFUSE=0 ;;
     --no-metrics)     METRICS=0 ;;
-    --graph-bs)       GRAPH_BS="$2"; shift ;;
-    --max-running-requests) MAX_RUNNING="$2"; shift ;;
+    --graph-bs)       GRAPH_BS="$2"; USER_GRAPH_BS=1; shift ;;
+    --max-running-requests) MAX_RUNNING="$2"; USER_MAX_RUNNING=1; shift ;;
+    --overlay)        OVERLAY=1 ;;
+    --no-overlay)     OVERLAY=0 ;;
+    --overlay-dir)    OVERLAY_DIR="$2"; shift ;;
+    --overlay-commit) OVERLAY_COMMIT="$2"; shift ;;
+    --no-kv12s)       KV12S=0; USER_KV12S=1 ;;
+    --kv12s)          KV12S=1; USER_KV12S=1 ;;
+    --dflash2-dir)    DFLASH2_DIR="$2"; shift ;;
     --drop-caches)    DROP_CACHES=1 ;;
     -h|--help)        usage; exit 0 ;;
     *) die "unknown flag: $1 (try --help)" ;;
   esac
   shift
 done
+
+# ---------- overlay defaults (only knobs the user did not set) ----------
+EXTRA_ARGS=()
+
+if [[ "$OVERLAY" == "1" ]]; then
+  [[ "$ROLE" == "replica" ]] || die "--overlay is a single-node profile (no --role/--tp); drop --role to use it"
+  (( PROFILE_USED )) && die "--profile is for the tuned profile; under --overlay use --memfrac/--graph-bs/--max-running-requests directly (overlay defaults: page 128, mem-fraction 0.89, graph bs 48)"
+  (( VENDOR )) && die "--vendor (stock cookbook cell) is incompatible with --overlay"
+  (( ! USER_KV12S )) && KV12S=1       # packed global KV store (knapcio's default)
+  (( ! USER_IMAGE ))         && IMAGE="$OV_DEFAULT_IMAGE"
+  (( ! USER_PAGE ))          && PAGE=128       # fused prefill attention needs page 128
+  (( ! USER_MEMFRAC )) && {
+    if [[ "$DFLASH" == "1" && "$CTX" =~ ^[0-9]+$ && "$CTX" -gt 262144 ]]; then
+      MEMFRAC=0.85             # long-context DFlash2 (prefill scratch is larger)
+    elif [[ "$DFLASH" == "1" ]]; then
+      MEMFRAC=0.88             # DFlash2 + prefill levers, up to 256K
+    else
+      MEMFRAC=0.89             # DSpark, packed store, static pools
+    fi
+  }
+  (( ! USER_GRAPH_BS ))      && [[ "$KV12S" == "1" ]] && GRAPH_BS=48
+  (( ! USER_MAX_RUNNING ))   && [[ "$KV12S" == "1" ]] && MAX_RUNNING=48
+  LOAD_NOMMAP=1
+  # the packing levers need the swa pool sized to the environment: 0.037 for the
+  # packed store (knapcio, 48 requests), 0.05 for the stock BF16 store
+  if [[ "$KV12S" == "1" ]]; then
+    EXTRA_ARGS+=(--swa-full-tokens-ratio 0.037)
+  else
+    EXTRA_ARGS+=(--swa-full-tokens-ratio 0.05)
+  fi
+fi
 
 # ---------- preflight ----------
 have_docker() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
@@ -241,6 +329,89 @@ check_tp() {
   fi
 }
 
+# ---------- overlay profile (knapcio SGLang speed overlays) ----------
+# Env switches mirror knapcio's launch.sh (v2.9.x). The overlays are mounted
+# read-only into the container and imported via sitecustomize.py; they fail
+# closed on a mismatched image. The overlay profile is a single-node profile.
+INKLING_MOE_TILES="1@2304:swap_ab=1,tile_n=32,tile_k=256;1@1152:swap_ab=1,tile_n=32,tile_k=256;8@2304:swap_ab=1,tile_n=32,tile_k=256;8@1152:swap_ab=1,tile_n=32,tile_k=256;64@2304:swap_ab=0,tile_n=64,tile_k=256;64@1152:swap_ab=1,tile_n=32,tile_k=256"
+
+overlay_run_args() {
+  [[ "$OVERLAY" == "1" ]] || return 0
+
+  RUN_ARGS+=(
+    -v "$OVERLAY_DIR:/opt/inkling-overlay:ro"
+    -e PYTHONPATH=/opt/inkling-overlay
+    # target-side kernels (both profiles)
+    -e INKLING_KERNELS="moe_tiles,qkvr_gemv"
+    -e INKLING_MOE_TILES="$INKLING_MOE_TILES"
+    -e INKLING_PICO12="dense,lmhead,stack1"
+    -e INKLING_PREFILL="qkvr_split,bias_layout,quant_once,partial_bf16"
+    -e INKLING_PREFILL_QKVR_OUT=strided
+    -e INKLING_VATTN=1
+    -e INKLING_ATTN="prefill_swa,prefill_global"
+    -e INKLING_ATTN_GATE=all
+    -e INKLING_PFUSE=all
+    -e INKLING_PFUSE_HOIST=1
+    -e INKLING_PROLOGUE=1
+    -e INKLING_MOE2=tiles
+    -e INKLING_SCODES=1
+    -e INKLING_PADX=1
+    -e INKLING_RSFIX=1
+    -e INKLING_PROMPT_TOUCH=1
+    -e INKLING_CERT_HEAD=1
+    -e INKLING_CERT_WIDE=1
+    -e INKLING_CERT_WIDE_STATS=0
+    -e INKLING_WIDE="dense,lmhead"
+    -e INKLING_WIDE_SCOPE=verify
+    # packed global KV store (KV12S=1) or the side 12-bit pool (KV12S=0)
+    # (DFlash2 always forces KV12=0: the side pool does not fit next to the draft)
+    -e INKLING_KV12="$( [[ "$DFLASH" == "1" || "$KV12S" == "1" ]] && echo 0 || echo 1 )"
+    -e INKLING_KV12_MAX_PAGES=2048
+    -e INKLING_KV12S="$KV12S"
+    -e INKLING_KV12S_POOL=static
+    -e INKLING_KV12S_OVERFLOW_HEADS=2048
+    -e INKLING_KV12S_FALLBACK_PAGES=64)
+  # packed store needs the static ragged verify mode (knapcio)
+  if [[ "$KV12S" == "1" ]]; then
+    RUN_ARGS+=(-e SGLANG_RAGGED_VERIFY_MODE=static)
+  fi
+
+  if [[ "$DFLASH" == "1" ]]; then
+    # DFlash2 drafter profile (knapcio's headline profile)
+    RUN_ARGS+=(
+      -e INKLING_VERIFY_CAP="policy:/opt/inkling-overlay/inkling_vcap/policies/df-SLDF2x.json,bsmax=8"
+      -e INKLING_VERIFY_CAP_REMAP=1
+      -e INKLING_NOEXP=1
+      -e INKLING_DFLASH_BYTES="mx8,mx8w,hot8"
+      -e INKLING_DFLASH_PREFIX_TAIL=2048
+      -e INKLING_DFLASH_PREFIX_TAIL_MAX_INPUT=4096
+      -e INKLING_DFLASH_TAIL_SNAPSHOTS=8
+      -e INKLING_DFLASH_TAIL_DEFER=1
+      -e INKLING_DFLASH_PCOPY=12
+      -e INKLING_DFLASH_PCOPY_MIN_CTX=8192
+      -e INKLING_DFLASH_FUSED_ACCEPT=1
+      -e INKLING_KV12S_DFLASH_SETTLE=shared
+      # the draft ring + in-container sha256/patch (mounted at /draft by cmd_up)
+      -e SGLANG_ENABLE_DFLASH_DRAFT_KV_RING=1
+      -e DFLASH2_SHA256="$DFLASH2_SHA256")
+  elif (( DSPARK )); then
+    # model's own DSpark profile (knapcio's v2.7.2 profile)
+    RUN_ARGS+=(
+      -e INKLING_VERIFY_CAP="policy:/opt/inkling-overlay/inkling_vcap/policies/r2-theta004.json,bsmax=16"
+      -e INKLING_VERIFY_CAP_REMAP=1
+      -e INKLING_DRAFT_BYTES="gemv,fold8,head8,draftmx8,hotvocab:65536,hotbase,wide8,w8tile,rnnhoist"
+      -e INKLING_DRAFT_HOTVOCAB_FILE="/opt/inkling-overlay/inkling_draftbytes/hotvocab/inkling2-mini-hot-r2.json"
+      -e INKLING_VERIFY_CAP_FASTPROBS=1
+      -e INKLING_VERIFY_CAP_FUSED_ACCEPT=1
+      -e INKLING_NOEXP=1
+      -e INKLING_DRAFT_RNNHOIST_MAX_BS=32)
+  fi
+
+  if [[ "$LOAD_NOMMAP" == "1" ]]; then
+    RUN_ARGS+=(-e MALLOC_MMAP_THRESHOLD_=1048576)
+  fi
+}
+
 # ---------- command builders ----------
 build_run_args() {
   RUN_ARGS=(run -d --name "$NAME" --restart unless-stopped
@@ -264,8 +435,14 @@ build_run_args() {
       -e SGLANG_OPT_DSV41_DSPARK_SKIP_PREFILLED_INPUTS=1)
   fi
 
-  if [[ "$DFLASH" == "1" ]]; then
+  if [[ "$DFLASH" == "1" && "$OVERLAY" != "1" ]]; then
     RUN_ARGS+=(-v "$PATCH_DIR:/root/patches:ro")
+  fi
+
+  if [[ "$DFLASH" == "1" && "$OVERLAY" == "1" ]]; then
+    # mount the pinned drafter directory read-only at /draft (the container
+    # runs the incoai patch in-container, exactly like knapcio)
+    RUN_ARGS+=(-v "$DFLASH2_DIR:/draft:ro")
   fi
 
   if [[ "$ROLE" != "replica" ]]; then
@@ -280,6 +457,8 @@ build_run_args() {
       -e NCCL_CUMEM_ENABLE=0
       -e NCCL_NVLS_ENABLE=0)
   fi
+
+  overlay_run_args
 }
 
 build_server_args() {
@@ -310,13 +489,33 @@ build_server_args() {
   (( METRICS )) && SRV_ARGS+=(--enable-metrics)
 
   if [[ "$DFLASH" == "1" ]]; then
-    SRV_ARGS+=(--speculative-algorithm DFLASH
-               --speculative-draft-model-path "$DRAFT_MODEL"
-               --speculative-num-draft-tokens "$DRAFT_TOKENS"
-               --speculative-draft-attention-backend fa4)
+    if [[ "$OVERLAY" == "1" ]]; then
+      SRV_ARGS+=(--speculative-algorithm DFLASH
+                 --speculative-draft-model-path /draft
+                 --speculative-num-draft-tokens "$DRAFT_TOKENS"
+                 --speculative-draft-attention-backend fa4
+                 --speculative-use-block-verification)
+    else
+      SRV_ARGS+=(--speculative-algorithm DFLASH
+                 --speculative-draft-model-path "$DRAFT_MODEL"
+                 --speculative-num-draft-tokens "$DRAFT_TOKENS"
+                 --speculative-draft-attention-backend fa4)
+    fi
   elif (( DSPARK )); then
     SRV_ARGS+=(--speculative-algorithm DSPARK
                --speculative-num-draft-tokens "$DRAFTS")
+    if [[ "$OVERLAY" == "1" ]]; then
+      SRV_ARGS+=(--speculative-use-block-verification)
+    fi
+  fi
+
+  if [[ "$OVERLAY" == "1" ]]; then
+    SRV_ARGS+=(--max-mamba-cache-size 512 --max-prefill-tokens 8192)
+    SRV_ARGS+=(${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})
+  fi
+
+  if [[ "$LOAD_NOMMAP" == "1" ]]; then
+    SRV_ARGS+=(--weight-loader-disable-mmap)
   fi
 
   if [[ "$ROLE" != "replica" ]]; then
@@ -342,6 +541,68 @@ ensure_dflash_patch() {
   log "DFlash 2 patch present: $patch_file ($(wc -c < "$patch_file") bytes)"
 }
 
+# ---------- overlay preflight ----------
+# The overlay comes from knapcio/Inkling-2-Mini-1x-DGX-Spark (MIT), pinned by
+# commit. It is fetched at start-up (there is no bundled copy in this repo) and
+# fails closed: the overlays refuse to load on a mismatched image at start-up.
+ensure_overlay() {
+  if [[ -f "$OVERLAY_DIR/sitecustomize.py" && -f "$OVERLAY_DIR/.commit" \
+        && "$(cat "$OVERLAY_DIR/.commit")" == "$OVERLAY_COMMIT" ]]; then
+    log "overlay present: $OVERLAY_DIR (commit $OVERLAY_COMMIT)"
+    return 0
+  fi
+  mkdir -p "$CACHE"
+  local cache_tmp; cache_tmp=$(mktemp -d "${CACHE}/overlay-fetch.XXXXXX" 2>/dev/null) \
+    || die "could not create a temp dir under $CACHE (is $CACHE writable?)"
+  log "fetching knapcio's SGLang overlays (commit $OVERLAY_COMMIT, ~1 MB) into $OVERLAY_DIR"
+  if ! curl -fsSL --max-time 900 -o "$cache_tmp/overlay.tar.gz" \
+      "https://github.com/knapcio/Inkling-2-Mini-1x-DGX-Spark/archive/${OVERLAY_COMMIT}.tar.gz"; then
+    rm -rf "$cache_tmp"
+    die "could not fetch knapcio's overlay repo — network blocked? set OVERLAY_DIR=/path/to/overlay (git clone knapcio/Inkling-2-Mini-1x-DGX-Spark && cp -r <repo>/overlay \$OVERLAY_DIR) and rerun"
+  fi
+  if ! tar -xzf "$cache_tmp/overlay.tar.gz" -C "$cache_tmp"; then
+    rm -rf "$cache_tmp"
+    die "overlay tarball extraction failed ($cache_tmp/overlay.tar.gz)"
+  fi
+  local extract_dir; extract_dir=$(find "$cache_tmp" -mindepth 1 -maxdepth 1 -type d | head -1)
+  [[ -n "$extract_dir" && -d "$extract_dir/overlay" ]] \
+    || die "overlay layout: expected <extract>/overlay after extraction (found $extract_dir)"
+  rm -rf "$OVERLAY_DIR"
+  mkdir -p "$OVERLAY_DIR"
+  cp -a "$extract_dir/overlay/." "$OVERLAY_DIR/"
+  printf '%s\n' "$OVERLAY_COMMIT" > "$OVERLAY_DIR/.commit"
+  rm -rf "$cache_tmp"
+  log "overlay installed: $(find "$OVERLAY_DIR" -type f | wc -l) files, $(du -sh "$OVERLAY_DIR" | cut -f1)"
+  # the files the overlay profile relies on (fail closed with a clear reason)
+  for f in sitecustomize.py README.md \
+           inkling_vcap/policies/r2-theta004.json \
+           inkling_vcap/policies/df-SLDF2x.json \
+           inkling_vcap/policies/df-SLDF1-sm.json \
+           inkling_draftbytes/hotvocab/inkling2-mini-hot-r2.json; do
+    [[ -f "$OVERLAY_DIR/$f" ]] || die "overlay at $OVERLAY_DIR is missing $f — wrong revision? set OVERLAY_COMMIT to a commit that contains it"
+  done
+}
+
+# The DFlash2 drafter for the overlay profile is a pinned, sha256-checked
+# three-file directory (incoai, Apache-2.0) — the same files knapcio verifies
+# inside the container. Local fetch + local check keep a failing start cheap.
+ensure_dflash2_drafter() {
+  if [[ "$DFLASH" != "1" || "$OVERLAY" != "1" ]]; then return 0; fi
+  mkdir -p "$DFLASH2_DIR"
+  for file in sglang_inkling_dflash2.py config.json model.safetensors; do
+    if [[ ! -s "$DFLASH2_DIR/$file" ]]; then
+      log "downloading DFlash2 drafter file $file (pinned revision $DFLASH2_REVISION)"
+      if ! curl -fsSL --max-time 1500 -o "$DFLASH2_DIR/$file" \
+          "https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/resolve/${DFLASH2_REVISION}/$file"; then
+        die "could not download $file from incoai/Inkling-2-Mini-DFlash2 — place config.json, model.safetensors and sglang_inkling_dflash2.py in $DFLASH2_DIR yourself (see the model page)"
+      fi
+    fi
+  done
+  (cd "$DFLASH2_DIR" && printf '%s\n' "$DFLASH2_SHA256" | sed 's/ /  /' | sha256sum -c --quiet -) \
+    || die "DFlash2 drafter files in $DFLASH2_DIR do not match the pinned sha256 — refusing to start"
+  log "DFlash2 drafter present (pinned revision $DFLASH2_REVISION, sha256-checked)"
+}
+
 # ---------- subcommands ----------
 cmd_up() {
   check_tp
@@ -349,7 +610,9 @@ cmd_up() {
   build_server_args
 
   if (( DRY_RUN )); then
-    if [[ "$DFLASH" == "1" ]]; then
+    if [[ "$DFLASH" == "1" && "$OVERLAY" == "1" ]]; then
+      echo "docker $(printf '%q ' "${RUN_ARGS[@]}") --entrypoint bash $IMAGE -c '<sha256 check; python3 -I /draft/sglang_inkling_dflash2.py; exec \"\$@\">' dflash2 $(printf '%q ' "${SRV_ARGS[@]}")"
+    elif [[ "$DFLASH" == "1" ]]; then
       echo "docker $(printf '%q ' "${RUN_ARGS[@]}") $IMAGE bash -c 'python3 /root/patches/sglang_inkling_dflash2.py && exec \"\$@\"' _ $(printf '%q ' "${SRV_ARGS[@]}")"
     else
       echo "docker $(printf '%q ' "${RUN_ARGS[@]}") $IMAGE $(printf '%q ' "${SRV_ARGS[@]}")"
@@ -357,7 +620,12 @@ cmd_up() {
     return 0
   fi
 
-  ensure_dflash_patch
+  if [[ "$OVERLAY" == "1" ]]; then
+    ensure_overlay
+    ensure_dflash2_drafter
+  else
+    ensure_dflash_patch
+  fi
 
   have_docker || die "docker daemon not reachable (on DGX Spark try: sudo docker ...)"
   check_port
@@ -377,8 +645,15 @@ cmd_up() {
     fi
   fi
 
-  log "starting $NAME (role=$ROLE tp=$TP ctx=$CTX memfrac=$MEMFRAC page=$PAGE graphbs=$GRAPH_BS dspark=$DSPARK dflash=$DFLASH)"
-  if [[ "$DFLASH" == "1" ]]; then
+  log "starting $NAME (role=$ROLE tp=$TP ctx=$CTX memfrac=$MEMFRAC page=$PAGE graphbs=$GRAPH_BS dspark=$DSPARK dflash=$DFLASH overlay=$OVERLAY)"
+  if [[ "$DFLASH" == "1" && "$OVERLAY" == "1" ]]; then
+    # knapcio's dflash2 container entry: sha256 check + patch install in-container, then exec
+    docker "${RUN_ARGS[@]}" --entrypoint bash "$IMAGE" -c '
+      (cd /draft && printf "%s\n" "$DFLASH2_SHA256" | sed "s/ /  /" | sha256sum -c --quiet -) || {
+        echo "DFlash2 drafter files do not match the pinned sha256" >&2; exit 1; }
+      python3 -I /draft/sglang_inkling_dflash2.py > /tmp/dflash-patch.log && exec "$@"
+    ' dflash2 "${SRV_ARGS[@]}" >/dev/null
+  elif [[ "$DFLASH" == "1" ]]; then
     docker "${RUN_ARGS[@]}" "$IMAGE" bash -c 'python3 /root/patches/sglang_inkling_dflash2.py > /tmp/dflash-patch.log && exec "$@"' _ "${SRV_ARGS[@]}" >/dev/null
   else
     docker "${RUN_ARGS[@]}" "$IMAGE" "${SRV_ARGS[@]}" >/dev/null

@@ -24,6 +24,46 @@ ssh adam@sol.local 'chmod +x ~/deploy-inkling.sh && ~/deploy-inkling.sh up --pro
 **Profiles:** `default` (262K @ 0.45), `long` (475K @ 0.55), `max` (1M @ 0.68),
 `agents` (360K @ 0.85, graph bs 16, cap 8, DSpark on). See `./deploy-inkling.sh --help`.
 
+## Overlay profile (knapcio's SGLang speed overlays)
+
+```bash
+./deploy-inkling.sh up --overlay              # DSpark + the overlay stack (pinned image, page 128, packed KV)
+./deploy-inkling.sh up --overlay --dflash     # DFlash2 drafter + the same overlay stack (TP1)
+./deploy-inkling.sh up --overlay --no-kv12s   # overlay stack, stock BF16 KV store
+./deploy-inkling.sh up --overlay --no-dspark  # overlay stack without speculative decoding
+```
+
+`--overlay` mounts the [knapcio SGLang speed overlays](https://github.com/knapcio/Inkling-2-Mini-1x-DGX-Spark)
+(24 import-time packages, MIT) into the container and sets their env switches:
+verify-width cap with dead-row expert skip, block verification, pico 12-bit BF16
+GEMVs and certified greedy heads, GB10 MoE tile tables, packed 12-bit global KV
+store, fused relative-bias prefill attention
+with glue fusion / loop-bank hoist / sliding-window prologue / sink gate,
+split-KV verify attention, NVFP4 scale codes, padding-row expert skip, and on the
+DFlash2 profile, prefix-tail / snapshots / prompt-copy agent levers and drafter
+byte cuts. Measured upstream (two Sparks): speedbench c1 40.6 → 55.8 tok/s
+(DSpark) and → 73.4 tok/s (DFlash2), cold prefill +15-25 %, global KV pool
+~2.1M (DSpark, 0.89) to ~2.4M (DFlash2, 0.88) tokens.
+
+Notes:
+
+- The overlay only supports single-node TP=1 (no `--role`/`--tp`). Multimodal
+  is untested with the overlay — prefer `--text-only`. The image is pinned to
+  knapcio's digest — the overlays refuse to load on a mismatched image (fail
+  closed at start-up).
+- `--memfrac` / `--graph-bs` / `--max-running-requests` / `--page` / `--image`
+  (and `--no-kv12s`) override the overlay defaults (page 128, mem-fraction
+  0.89, graph bs 48, max-running 48).
+- The overlay code is not bundled in this repo. On first start it is fetched
+  from knapcio's repository pinned by commit (`OVERLAY_COMMIT`, default
+  `426bc928f...`) into `$CACHE/overlay`; override with `OVERLAY_DIR` / `git clone`.
+- Under `--overlay`, `--dflash` requires the pinned incoai DFlash2 drafter
+  (three files, sha256-checked) at `$CACHE/Inkling-2-Mini-DFlash2` — fetched
+  automatically at start-up. Gate on a deterministic completion before
+  trusting either profile in production.
+- This path has **not** been re-measured in this repo; upstream numbers are
+  from two Sparks' own runs. Tune on your hardware.
+
 ## DFlash 2 (optional, opt-in)
 
 ```bash
