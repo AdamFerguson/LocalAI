@@ -4,15 +4,15 @@
 #   make up-agents     tuned profile, heavy multi-session (360K, 0.85, graph bs 16, cap 8)
 #   make up-overlay    overlay profile (page 128, packed KV, DSpark, static pools)
 #   make up-dflash     overlay profile with the third-party DFlash2 drafter
+#   make up-overlay-agents   overlay + DFlash2, agents-like (360K, 0.85, graph bs 16, cap 8)
 #   make stop/logs/status/diag/verify/pool   lifecycle + health checks
 #   make test          syntax + dry-run + fake-docker smoke tests (no GPU needed)
 #
 # ARGS is forwarded to the recipe:
-#   make up-overlay ARGS="--ctx 360000 --graph-bs 16 --max-running-requests 8"
-#   make up-dflash ARGS="--ctx 360000 --graph-bs 16 --max-running-requests 8"
+#   make up-dflash ARGS="--wait 120"
 RECIPE := recipes/deploy-inkling.sh
 
-.PHONY: help up up-agents up-overlay up-dflash dry-run status verify logs stop diag pool test
+.PHONY: help up up-agents up-overlay up-dflash up-overlay-agents dry-run status verify logs stop diag pool test
 
 help: ## list available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | sort | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -28,6 +28,9 @@ up-overlay: ## overlay profile: page 128 + packed KV + target kernels, DSpark by
 
 up-dflash: ## overlay profile with the incoai DFlash2 drafter (opt-in, third-party)
 	@./$(RECIPE) up --overlay --dflash $(ARGS)
+
+up-overlay-agents: ## overlay + DFlash2, agents-like (360K, 0.85, graph bs 16, cap 8)
+	@./$(RECIPE) up --overlay --dflash --ctx 360000 --graph-bs 16 --max-running-requests 8 $(ARGS)
 
 dry-run: ## print the exact container command for the tuned profile (no start)
 	@./$(RECIPE) up --dry-run $(ARGS)

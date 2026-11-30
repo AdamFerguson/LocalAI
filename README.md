@@ -13,11 +13,13 @@ experiment notes only.
 ## Makefile
 
 The root `Makefile` wraps the recipe for the common commands — `make up`,
-`make up-overlay`, `make up-dflash`, `make dry-run`, `make status`, `make verify`,
-`make logs`, `make stop`, `make test`. `ARGS` is forwarded, so:
+`make up-agents`, `make up-overlay`, `make up-dflash`, `make up-overlay-agents`,
+`make dry-run`, `make status`, `make verify`, `make logs`, `make stop`,
+`make test`. `ARGS` is forwarded, so:
 
 ```bash
-make up-overlay ARGS="--ctx 360000 --graph-bs 16 --max-running-requests 8"
+make up-overlay-agents                      # the agents-like overlay+DFlash2 command (360K, 0.85, bs 16, cap 8)
+make up-overlay ARGS="--wait 120"
 ```
 
 ## tests/
