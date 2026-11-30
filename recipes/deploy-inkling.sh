@@ -98,13 +98,14 @@ set -euo pipefail
 
 NAME="${NAME:-inkling}"
 # user-set tracking — overlay defaults fill only the knobs the user left alone
-USER_IMAGE=0; USER_PAGE=0; USER_MEMFRAC=0; USER_GRAPH_BS=0; USER_MAX_RUNNING=0; USER_KV12S=0
+USER_IMAGE=0; USER_PAGE=0; USER_MEMFRAC=0; USER_GRAPH_BS=0; USER_MAX_RUNNING=0; USER_KV12S=0; USER_MOEFUSE=0
 [[ -n "${IMAGE+x}" ]]       && USER_IMAGE=1
 [[ -n "${PAGE+x}" ]]        && USER_PAGE=1
 [[ -n "${MEMFRAC+x}" ]]     && USER_MEMFRAC=1
 [[ -n "${GRAPH_BS+x}" ]]    && USER_GRAPH_BS=1
 [[ -n "${MAX_RUNNING+x}" ]] && USER_MAX_RUNNING=1
 [[ -n "${KV12S+x}" ]]       && USER_KV12S=1
+[[ -n "${MOEFUSE+x}" ]]     && USER_MOEFUSE=1
 IMAGE="${IMAGE:-lmsysorg/sglang:inkling-2-mini}"
 MODEL="${MODEL:-thinkingmachines/Inkling-2-Mini}"
 SERVED_NAME="${SERVED_NAME:-inkling-2-mini}"
@@ -204,7 +205,7 @@ while [[ $# -gt 0 ]]; do
     --vendor)         PAGE=128; MOEFUSE=0; GRAPH_BS=0; USER_PAGE=1; USER_GRAPH_BS=1; VENDOR=1 ;;
     --dflash)         DFLASH=1; DSPARK=0 ;;
     --no-dflash)      DFLASH=0 ;;
-    --no-moe-fuse)    MOEFUSE=0 ;;
+    --no-moe-fuse)    MOEFUSE=0; USER_MOEFUSE=1 ;;
     --no-metrics)     METRICS=0 ;;
     --graph-bs)       GRAPH_BS="$2"; USER_GRAPH_BS=1; shift ;;
     --max-running-requests) MAX_RUNNING="$2"; USER_MAX_RUNNING=1; shift ;;
@@ -230,6 +231,7 @@ if [[ "$OVERLAY" == "1" ]]; then
   (( PROFILE_USED )) && die "--profile is for the tuned profile; under --overlay use --memfrac/--graph-bs/--max-running-requests directly (overlay defaults: page 128, mem-fraction 0.89, graph bs 48)"
   (( VENDOR )) && die "--vendor (stock cookbook cell) is incompatible with --overlay"
   (( ! USER_KV12S )) && KV12S=1       # packed global KV store (knapcio's default)
+  (( ! USER_MOEFUSE )) && MOEFUSE=0   # the fusion opts are the tuned profile's cell; the overlay ships its own target kernels
   (( ! USER_IMAGE ))         && IMAGE="$OV_DEFAULT_IMAGE"
   (( ! USER_PAGE ))          && PAGE=128       # fused prefill attention needs page 128
   (( ! USER_MEMFRAC )) && {
@@ -368,19 +370,26 @@ overlay_run_args() {
     -e INKLING_KV12="$( [[ "$DFLASH" == "1" || "$KV12S" == "1" ]] && echo 0 || echo 1 )"
     -e INKLING_KV12_MAX_PAGES=2048
     -e INKLING_KV12S="$KV12S"
-    -e INKLING_KV12S_POOL=static
     -e INKLING_KV12S_OVERFLOW_HEADS=2048
-    -e INKLING_KV12S_FALLBACK_PAGES=64)
+    -e INKLING_KV12S_FALLBACK_PAGES=64
+    # knapcio passes these unconditionally for every sglang profile
+    -e SGLANG_OPT_INKLING2_VERIFY_REL_BIAS_KERNEL=1
+    -e SGLANG_OPT_DSV41_DSPARK_MID_FOLD=1
+    -e SGLANG_OPT_DSV41_DSPARK_PREPARE_INPUTS_ONCE=1
+    -e SGLANG_OPT_DSV41_DSPARK_SKIP_PREFILLED_INPUTS=1
+    -e INKLING_VERIFY_CAP_REMAP=1
+    -e INKLING_VERIFY_CAP_LOG_EVERY=0
+    -e INKLING_DRAFT_HOTVOCAB_FILE="/opt/inkling-overlay/inkling_draftbytes/hotvocab/inkling2-mini-hot-r2.json")
   # packed store needs the static ragged verify mode (knapcio)
   if [[ "$KV12S" == "1" ]]; then
-    RUN_ARGS+=(-e SGLANG_RAGGED_VERIFY_MODE=static)
+    RUN_ARGS+=(-e SGLANG_RAGGED_VERIFY_MODE=static
+               -e INKLING_KV12S_POOL=static)
   fi
 
   if [[ "$DFLASH" == "1" ]]; then
     # DFlash2 drafter profile (knapcio's headline profile)
     RUN_ARGS+=(
-      -e INKLING_VERIFY_CAP="policy:/opt/inkling-overlay/inkling_vcap/policies/df-SLDF2x.json,bsmax=8"
-      -e INKLING_VERIFY_CAP_REMAP=1
+      -e INKLING_VERIFY_CAP="dfpolicy:/opt/inkling-overlay/inkling_vcap/policies/df-SLDF2x.json,bsmax=8"
       -e INKLING_NOEXP=1
       -e INKLING_DFLASH_BYTES="mx8,mx8w,hot8"
       -e INKLING_DFLASH_PREFIX_TAIL=2048
@@ -390,17 +399,15 @@ overlay_run_args() {
       -e INKLING_DFLASH_PCOPY=12
       -e INKLING_DFLASH_PCOPY_MIN_CTX=8192
       -e INKLING_DFLASH_FUSED_ACCEPT=1
-      -e INKLING_KV12S_DFLASH_SETTLE=shared
       # the draft ring + in-container sha256/patch (mounted at /draft by cmd_up)
       -e SGLANG_ENABLE_DFLASH_DRAFT_KV_RING=1
       -e DFLASH2_SHA256="$DFLASH2_SHA256")
+    [[ "$KV12S" == "1" ]] && RUN_ARGS+=(-e INKLING_KV12S_DFLASH_SETTLE=shared)
   elif (( DSPARK )); then
     # model's own DSpark profile (knapcio's v2.7.2 profile)
     RUN_ARGS+=(
       -e INKLING_VERIFY_CAP="policy:/opt/inkling-overlay/inkling_vcap/policies/r2-theta004.json,bsmax=16"
-      -e INKLING_VERIFY_CAP_REMAP=1
       -e INKLING_DRAFT_BYTES="gemv,fold8,head8,draftmx8,hotvocab:65536,hotbase,wide8,w8tile,rnnhoist"
-      -e INKLING_DRAFT_HOTVOCAB_FILE="/opt/inkling-overlay/inkling_draftbytes/hotvocab/inkling2-mini-hot-r2.json"
       -e INKLING_VERIFY_CAP_FASTPROBS=1
       -e INKLING_VERIFY_CAP_FUSED_ACCEPT=1
       -e INKLING_NOEXP=1
@@ -427,7 +434,8 @@ build_run_args() {
       -e SGLANG_OPT_MOE_QUANT_ONCE=1)
   fi
 
-  if (( DSPARK )); then
+  # knapcio's overlay profile ships the DSV41/verify-bias flags in the overlay block
+  if (( DSPARK )) && [[ "$OVERLAY" != "1" ]]; then
     RUN_ARGS+=(
       -e SGLANG_OPT_INKLING2_VERIFY_REL_BIAS_KERNEL=1
       -e SGLANG_OPT_DSV41_DSPARK_MID_FOLD=1
