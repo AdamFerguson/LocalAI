@@ -55,5 +55,34 @@ pool: ## print the KV pool size (and single-session context)
 
 test: ## run syntax + dry-run + fake-docker smoke tests
 	bash tests/smoke.sh
+	bash tests/smoke-lingsante.sh
+
+.PHONY: help up-lingsante dry-run-lingsante status-lingsante verify-lingsante stop-lingsante logs-lingsante diag-lingsante pool-lingsante
+
+LINGSANTE := recipes/deploy-lingsante.sh
+
+up-lingsante: ## REXL3 single-Spark profile (see the script's header for why the vendor path refuses)
+	@./$(LINGSANTE) up $(ARGS)
+
+dry-run-lingsante: ## print the would-be container command for the REXL3 profile (no start)
+	@./$(LINGSANTE) up --dry-run $(ARGS)
+
+status-lingsante: ## container status (name, running, readiness)
+	@./$(LINGSANTE) status
+
+verify-lingsante: ## fixed temperature-0 completion sanity check
+	@./$(LINGSANTE) verify
+
+logs-lingsante: ## follow the server log
+	@./$(LINGSANTE) logs
+
+stop-lingsante: ## stop and remove the container
+	@./$(LINGSANTE) down
+
+diag-lingsante: ## full picture: container, logs, pool
+	@./$(LINGSANTE) diag
+
+pool-lingsante: ## print the engine-reported context / KV pool
+	@./$(LINGSANTE) pool
 
 .DEFAULT_GOAL := help

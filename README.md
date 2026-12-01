@@ -9,6 +9,7 @@ experiment notes only.
 | Script | What it does |
 |--------|--------------|
 | `deploy-inkling.sh` | Serve Thinking Machines' Inkling-2-Mini (looped MoE) on a DGX Spark with SGLang: single-replica TP=1 topology, tuned page-size, MoE fusion, optional DSpark or DFlash 2 speculative decoding. |
+| `deploy-lingsante.sh` | Research recipe for InclusionAI's LingSante-3.1-flash (560B MoE, 25B active, medical) on a 2× DGX Spark setup: refuses the vendor MXFP4 path that cannot fit, serves the one viable single-Spark profile (vcruz305 SAGE REXL3 1.51 bpw pack, ~106 GiB resident), and is honest about what is and is not proven. |
 
 ## Makefile
 
@@ -31,6 +32,34 @@ verifying the container command (entrypoint, dfpolicy cap, `/draft` mount).
 Fixtures and fakebin live in `tests/fixtures/` and `tests/fakebin/`; the stub
 overlay and drafter in `tests/fixtures/` are test-only and never loaded in
 production.
+
+`tests/smoke-lingsante.sh` is the same class of hermetic check for the LingSante
+recipe: `bash -n`, `--dry-run` assertions (default hole, `SERVE_CMD` echoed,
+`NAME` override), and refusal guards (MXFP4 path, unknown flag, missing pack).
+
+## LingSante-3.1-flash on 2× GB10
+
+LingSante-3.1-flash (560B total / 25B active, medical) does **not** fit a
+2× (128 GiB) GB10 setup at any trustworthy precision: the vendor MXFP4 pack is
+~292 GiB on disk (~146 GiB/rank at TP=2 — it cannot load; the documented-good
+path is vLLM TP=4 + EP=4 on 4× GB10), and the official FP8/BF16 and Xylolabs
+Q8_0 GGUF are all far too large. What fits is the third-party vcruz305 SAGE
+REXL3 1.51 bpw pack: ~106 GiB resident on a single Spark (the second Spark is
+left idle), with all the quality caveats the pack's author publishes
+(88.68% top-1 agreement vs the unquantized checkpoint, mean KLD 0.1662, method
+unpublished).
+
+```bash
+./recipes/deploy-lingsante.sh up            # REXL3 single-Spark profile
+./recipes/deploy-lingsante.sh up --dry-run  # print the docker command only
+# vendor path:
+./recipes/deploy-lingsante.sh up --profile mxfp4-tp4   # refused, with the math
+```
+
+The engine serving the REXL3 pack is a third-party invocation this repo does
+not invent or verify; set `SERVE_CMD` (or `--serve-cmd`) to the exact
+exllamav3/TabbyAPI invocation before deploying. The pack is third-party —
+download it yourself (`hf download vcruz305/LingSante-3.1-Flash-REXL3-SAGE-1.51bpw --local-dir $PACK`).
 
 ## Contributing recipes
 
