@@ -11,6 +11,23 @@ experiment notes only.
 | `deploy-inkling.sh` | Serve Thinking Machines' Inkling-2-Mini (looped MoE) on a DGX Spark with SGLang: single-replica TP=1 topology, tuned page-size, MoE fusion, optional DSpark or DFlash 2 speculative decoding. |
 | `deploy-lingsante.sh` | Research recipe for InclusionAI's LingSante-3.1-flash (560B MoE, 25B active, medical) on a 2× DGX Spark setup: refuses the vendor MXFP4 path that cannot fit, serves the one viable single-Spark profile (vcruz305 SAGE REXL3 1.51 bpw pack, ~106 GiB resident), and is honest about what is and is not proven. |
 
+## OpenShell setup
+
+The `openshell/` directory holds a harness-agnostic, one-per-machine setup
+for running coding harnesses (Claude Code, Codex, Pi, agy) inside NVIDIA
+OpenShell's kernel-enforced sandbox: an installer, a shared image build,
+provider profiles, and a launcher wrapper. Hermes is intentionally not
+launchable here — it runs under NVIDIA NemoClaw. See
+[`openshell/README.md`](openshell/README.md) for the full guide.
+
+```bash
+bash openshell/install.sh          # one-time per-machine
+bash openshell/build-image.sh      # shared harness image
+bash openshell/setup-providers.sh  # anthropic/openai/openrouter provider profiles
+bash openshell/launch.sh claude    # launch any supported harness
+make openshell-test                # hermetic smoke checks
+```
+
 ## Makefile
 
 The root `Makefile` wraps the recipe for the common commands — `make up`,

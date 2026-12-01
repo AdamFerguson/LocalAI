@@ -1,0 +1,36 @@
+# openrouter.yaml — OpenRouter inference for the Pi coding agent.
+#
+# Based on NVIDIA's tutorial provider profile (run-pi-with-openrouter).
+# The Pi tutorial recommends this exact file; the `binaries` entry names the
+# real executable path (not a convenience symlink), which is what the policy
+# checks against.
+
+id: openrouter
+display_name: OpenRouter
+description: Direct OpenRouter inference access
+
+category: inference
+inference_capable: true
+
+credentials:
+  - name: api_key
+    description: OpenRouter API key
+    env_vars:
+      - OPENROUTER_API_KEY
+    required: true
+    auth_style: bearer
+    header_name: authorization
+
+discovery:
+  credentials:
+    - api_key
+
+endpoints:
+  - host: openrouter.ai
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+
+binaries:
+  - /usr/local/bin/node

@@ -1,0 +1,45 @@
+# google-gemini.yaml — TEMPLATE for agy (Antigravity CLI). NOT TESTED.
+#
+# There is no official Google/Antigravity provider profile in NVIDIA's
+# OpenShell repository. The keys below are a starting point based on the
+# openrouter.yaml pattern; verify each field against `openshell profile lint`
+# and against real requests:
+#
+#   - endpoint: agy hits the Gemini API when modelProvider=gemini and GEMINI_API_KEY
+#     is set; for Gemini Enterprise/ADC it may hit aiplatform.googleapis.com.
+#     Discover with `openshell logs <name> --source sandbox`.
+#   - binaries: replace /usr/local/bin/agy with the real path in your image.
+#   - auth_style / header_name: confirm against the actual requests.
+#
+# Prefer a GEMINI_API_KEY for CI/headless runs; keyring sign-in leaves the
+# session inside the sandbox where the agent can read it.
+
+id: google
+display_name: Google Gemini (unverified)
+description: Google Gemini API access for the Antigravity CLI (agy)
+
+category: inference
+inference_capable: true
+
+credentials:
+  - name: api_key
+    description: Google Gemini API key
+    env_vars:
+      - GEMINI_API_KEY
+    required: true
+    auth_style: bearer
+    header_name: authorization
+
+discovery:
+  credentials:
+    - api_key
+
+endpoints:
+  - host: generativelanguage.googleapis.com
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+
+binaries:
+  - /usr/local/bin/agy

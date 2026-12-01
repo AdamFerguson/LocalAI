@@ -1,0 +1,36 @@
+# openai.yaml — OpenAI inference for the Codex CLI.
+#
+# Pattern follows the official openrouter.yaml tutorial profile. No default
+# policy coverage for Codex exists in NVIDIA's docs, so the sandbox will deny
+# first-run requests until this provider (and the matching binaries list) is
+# in place. Adjust the binary path if codex is installed elsewhere.
+
+id: openai
+display_name: OpenAI
+description: OpenAI API access
+
+category: inference
+inference_capable: true
+
+credentials:
+  - name: api_key
+    description: OpenAI API key
+    env_vars:
+      - OPENAI_API_KEY
+    required: true
+    auth_style: bearer
+    header_name: authorization
+
+discovery:
+  credentials:
+    - api_key
+
+endpoints:
+  - host: api.openai.com
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+
+binaries:
+  - /usr/local/bin/node

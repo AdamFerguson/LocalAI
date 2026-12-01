@@ -56,6 +56,7 @@ pool: ## print the KV pool size (and single-session context)
 test: ## run syntax + dry-run + fake-docker smoke tests
 	bash tests/smoke.sh
 	bash tests/smoke-lingsante.sh
+	bash tests/smoke-openshell.sh
 
 .PHONY: help up-lingsante dry-run-lingsante status-lingsante verify-lingsante stop-lingsante logs-lingsante diag-lingsante pool-lingsante
 
@@ -86,3 +87,23 @@ pool-lingsante: ## print the engine-reported context / KV pool
 	@./$(LINGSANTE) pool
 
 .DEFAULT_GOAL := help
+
+# ── OpenShell setup (harness-agnostic sandbox for coding agents) ────────────
+# See openshell/README.md. Per-machine install + image build + provider
+# setup + a launcher wrapper; tests are hermetic (no openshell/docker needed).
+
+OPENSHELL := openshell
+
+.PHONY: openshell-install openshell-image openshell-providers openshell-test
+
+openshell-install: ## one-time per-machine OpenShell install (use --write to apply)
+	@bash $(OPENSHELL)/install.sh
+
+openshell-image: ## build the shared harness-base:local image
+	@bash $(OPENSHELL)/build-image.sh
+
+openshell-providers: ## import + create provider profiles (reads keys from env)
+	@bash $(OPENSHELL)/setup-providers.sh
+
+openshell-test: ## hermetic syntax + dry-run checks
+	@bash tests/smoke-openshell.sh
