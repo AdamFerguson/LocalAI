@@ -163,6 +163,14 @@ services or the script refuses to start. Change one knob per restart; unified
 memory is shared with the OS. First start downloads ~44 GiB (NVFP4) and compiles
 kernels — allow 20–40 minutes cold.
 
+**Headroom on a Spark.** The vendor cell leaves ~45 GiB to the OS. If your
+Spark is otherwise idle, a bigger static pool is easy: `--memfrac 0.70` keeps
+~38 GiB for the OS and grows the KV pool materially (~6 GiB per notch of
+mem-fraction). 0.75 is still safe with headroom above the guard. The
+`--max-running-requests 16` slot count is intentionally unchanged — raise
+mem-fraction only to give the pool more room, not to buy more concurrent
+full-context sessions.
+
 `make test` runs the hermetic smoke checks (no GPU/docker). Recipe is **not
 re-measured in this repo** — gate on a deterministic completion before
 trusting in production.
