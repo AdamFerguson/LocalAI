@@ -14,15 +14,27 @@ experiment notes only.
 
 ## Makefile
 
-The root `Makefile` wraps the recipe for the common commands — `make up`,
-`make up-agents`, `make up-overlay`, `make up-dflash`, `make up-overlay-agents`,
-`make dry-run`, `make status`, `make verify`, `make logs`, `make stop`,
-`make test`. `ARGS` is forwarded, so:
+The root `Makefile` is generated from a single pattern per verb — the shared
+recipe CLI — so adding a recipe is one line in the `RECIPES` list (or nothing:
+`recipes/deploy-<name>.sh` is all that's needed).
+
+**Generic recipe targets** (one per recipe × verb — `up-<recipe>`,
+`dry-run-<recipe>`, `status-<recipe>`, `verify-<recipe>`, `logs-<recipe>`,
+`stop-<recipe>`, `diag-<recipe>`, `pool-<recipe>`). Recipes: `inkling`,
+`lingsante`, `qwen4`.
+
+**Inkling special profiles** (explicit, take precedence over patterns):
+`make up`, `make up-agents` (360K, 0.85, graph bs 16, cap 8),
+`make up-overlay`, `make up-dflash`, `make up-overlay-agents`. `ARGS` is
+forwarded, so:
 
 ```bash
 make up-overlay-agents                      # the agents-like overlay+DFlash2 command (360K, 0.85, bs 16, cap 8)
-make up-overlay ARGS="--wait 120"
+make up-qwen4 ARGS="--wait 120"
+make up-qwen4 ARGS="--checkpoint bf16"
 ```
+
+`make test` runs the hermetic smoke suites.
 
 ## tests/
 
