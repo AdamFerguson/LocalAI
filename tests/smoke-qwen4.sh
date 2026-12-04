@@ -49,9 +49,9 @@ check_absent() {
   pass "$name"
 }
 
-check_dry_run "default dry-run (BF16+MTP, the vendor dgx-spark cell)" \
-  "--name qwen4" "lmsysorg/sglang:qwen4" "Qwen/Qwen4-35B-A3B " \
-  "--mem-fraction-static 0.70" "--ple-offload-backend file" \
+check_dry_run "default dry-run (NVFP4+MTP, the vendor dgx-spark cell)" \
+  "--name qwen4" "lmsysorg/sglang:qwen4" "RadixArk/Qwen4-35B-A3B-NVFP4" \
+  "--mem-fraction-static 0.65" "--no-ple-offload-embedding" \
   "--trust-remote-code" "--tp 1" \
   "--qsa-indexer-dtype fp8_e4m3" "--linear-attn-prefill-backend flashinfer" \
   "--linear-attn-decode-backend flashinfer" "--mamba-ssm-dtype bfloat16" \
@@ -66,10 +66,9 @@ check_dry_run "fp8 checkpoint (Qwen repo, PLE in unified memory, 0.60)" \
   "Qwen/Qwen4-35B-A3B-FP8" "--mem-fraction-static 0.60" \
   -- "$ROOT/$RECIPE" up --checkpoint fp8 --dry-run
 
-check_dry_run "nvfp4 checkpoint (RadixArk, 0.65, PLE in GPU)" \
-  "RadixArk/Qwen4-35B-A3B-NVFP4" "--mem-fraction-static 0.65" \
-  "--no-ple-offload-embedding" \
-  -- "$ROOT/$RECIPE" up --checkpoint nvfp4 --dry-run
+check_dry_run "bf16 checkpoint (Qwen repo, PLE file offload, 0.70)" \
+  "Qwen/Qwen4-35B-A3B " "--mem-fraction-static 0.70" "--ple-offload-backend file" \
+  -- "$ROOT/$RECIPE" up --checkpoint bf16 --dry-run
 
 check_absent "--speculative none drops NEXTN" "NEXTN" \
   "$ROOT/$RECIPE" up --speculative none --dry-run
@@ -104,8 +103,23 @@ refuse "unknown flag refused" "unknown flag" \
 refuse "bad checkpoint refused" "--checkpoint must be" \
   "$ROOT/$RECIPE" up --checkpoint fp9 --dry-run
 
-refuse "bad speculative refused" "--speculative must be" \
+refuse "DFlash2 on the published image is refused" "Qwen4" \
   "$ROOT/$RECIPE" up --speculative dflash2 --dry-run
+
+refuse "bf16 + DFlash2 (unsupported cell) is refused" "no bf16 + dflash2 cell" \
+  "$ROOT/$RECIPE" up --checkpoint bf16 --speculative dflash2 --image custom/img --ack-dflash2-taps --dry-run
+
+refuse "bad speculative refused" "--speculative must be" \
+  "$ROOT/$RECIPE" up --speculative wat --dry-run
+
+check_dry_run "DFlash2 with custom image + ack prints the DFLASH command" \
+  "--speculative-algorithm DFLASH" "RadixArk/Qwen4-35B-A3B-Dflash2" \
+  "--speculative-dflash-block-size 8" "--speculative-draft-kv-cache-dtype bf16" \
+  "--speculative-use-block-verification" \
+  -- "$ROOT/$RECIPE" up --speculative dflash2 --image custom/img --ack-dflash2-taps --dry-run
+
+check_absent "DFlash2 drops the NEXTN block" "NEXTN" \
+  -- "$ROOT/$RECIPE" up --speculative dflash2 --image custom/img --ack-dflash2-taps --dry-run
 
 echo
 if [[ "$FAILURES" == "0" ]]; then

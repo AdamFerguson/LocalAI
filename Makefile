@@ -92,7 +92,7 @@ QWEN4 := recipes/deploy-qwen4.sh
 
 .PHONY: up-qwen4 dry-run-qwen4 status-qwen4 verify-qwen4 stop-qwen4 logs-qwen4 diag-qwen4 pool-qwen4
 
-up-qwen4: ## Qwen4-35B-A3B (BF16 + MTP) on a Spark — see the script's header
+up-qwen4: ## Qwen4-35B-A3B (NVFP4 + MTP) on a Spark — see the script's header
 	@./$(QWEN4) up $(ARGS)
 
 dry-run-qwen4: ## print the would-be container command for the Qwen4 profile (no start)

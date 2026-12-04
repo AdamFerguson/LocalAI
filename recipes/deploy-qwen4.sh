@@ -14,30 +14,33 @@
 # defaults to that image. The Python/source path (pull-request branch) is left
 # to the user; see the cookbook Deployment section.
 #
-# Checkpoints (separate repos, switch with --checkpoint). Default is bf16 + MTP
-# (the vendor DGX Spark verified cell — see the research table below).
-#   bf16 (default) Qwen/Qwen4-35B-A3B       ~106 GiB incl. ~38 GiB PLE table.
-#                  File-backed PLE offload (--ple-offload-backend file, ~8 GiB
-#                  resident-set cap) + mem-fraction 0.70. Verified on the vendor
-#                  DGX Spark matrix, but not re-measured in this repo.
+# Checkpoints (separate repos, switch with --checkpoint). Default is nvfp4 + MTP
+# (vendor DGX Spark cell, smallest footprint — see the research table below).
+#   nvfp4 (default) RadixArk/Qwen4-35B-A3B-NVFP4 (third-party) ~44 GiB incl.
+#                  ~19 GiB PLE table. --no-ple-offload-embedding (PLE in GPU) +
+#                  mem-fraction 0.65. Verified cell by the vendor, but the
+#                  checkpoint itself is third-party and quality is unverified.
 #   fp8            Qwen/Qwen4-35B-A3B-FP8  ~56 GiB incl. ~19 GiB PLE table. PLE
-#                  stays in unified memory; mem-fraction 0.60 (None/MTP). The
-#                  official memory-friendlier alternative — no NVMe dependency,
-#                  more KV headroom than BF16. Verified on the vendor DGX Spark
-#                  matrix.
-#   nvfp4          RadixArk/Qwen4-35B-A3B-NVFP4 (third-party) ~44 GiB incl. ~19
-#                  GiB PLE table. --no-ple-offload-embedding (PLE in GPU) +
-#                  mem-fraction 0.65. Third-party checkpoint — unverified.
+#                  stays in unified memory; mem-fraction 0.60 (None/MTP) / 0.65
+#                  (DFlash2). Official checkpoint, verified cell, no NVMe
+#                  dependency; more headroom than BF16.
+#   bf16           Qwen/Qwen4-35B-A3B       ~106 GiB incl. ~38 GiB PLE table.
+#                  File-backed PLE offload (--ple-offload-backend file, ~8 GiB
+#                  resident-set cap) + mem-fraction 0.70. Verified cell, but
+#                  highest fidelity and the least headroom; not re-measured.
 #
-# Research verdicts (SGLang cookbook, DGX Spark cells — all marked verified:true):
-#   MTP (NEXTN 3/1/4) beats DFlash2 here. DFlash2 needs the Qwen4 DFlash
-#   hidden-state capture change that is NOT yet in the published qwen4 image,
-#   and the draft runs BF16 KV (the target also falls back to BF16 KV instead
-#   of the default FP4 KV). It is documented in the README but NOT wired in
-#   here. MTP: in-checkpoint head, no extra draft repo, nothing to patch.
+# Research verdicts (SGLang cookbook, DGX Spark cells, vendor-verified):
+#   Speculative decoding: default MTP (NEXTN 3/1/4). DFlash2 (opt-in via
+#   --speculative dflash2) is faster on paper (AL ~4.35 at 40K context on
+#   GB300, RadixArk model card) but requires an SGLang build with the Qwen4
+#   hidden-state-capture taps (radixark/sglang-day0-qwen4 at e5465283) that
+#   is NOT in the published lmsysorg/sglang:qwen4 image — it fails during CUDA
+#   graph capture there. The draft also runs BF16 KV (target KV falls back to
+#   BF16), and the acceptance numbers are at ~40K context, not full 1M.
 #   Cache settings: radix cache ON (default; only tight 32GB/16GB cells
-#   disable it). --context-length is capped at 262144 by default (full 1M is
-#   the native claim; it does not fit this box at these mem-fractions).
+#   disable it; RadixArk's own DFlash2 serving command disables it at 40K ctx).
+#   --context-length is capped at 262144 by default (full 1M is the native
+#   claim; it does not fit this box at these mem-fractions).
 #   --max-running-requests: SGLang resets it to 48 when MTP is on and the flag
 #   is unset (vendor warning) — always passed explicitly (default 16).
 #
@@ -51,15 +54,17 @@
 # default (reasoning_effort=high, preserve_thinking); set
 # chat_template_kwargs.reasoning_effort per request ("xhigh"/"high"/"low"/"off").
 #
-# Memory: weights alone are ~106 GiB (BF16) against a 128 GiB unified box;
-# the engine budget at 0.70 (~89.6 GiB) leaves ~38 GiB for OS + services. Change ONE knob per restart and re-check `free -g` —
-# unified memory is shared with the OS, and stacking knobs is the documented
-# path to an OOM kill.
+# Memory: weights alone are ~44 GiB (NVFP4) against a 128 GiB unified box;
+# the engine budget at 0.65 (~83.2 GiB) leaves ~44.8 GiB for OS + services.
+# Change ONE knob per restart and re-check `free -g` — unified memory is
+# shared with the OS, and stacking knobs is the documented path to an OOM kill.
 #
 # Usage:
-#   ./deploy-qwen4.sh up                        # BF16 + MTP (default; vendor DGX Spark cell)
-#   ./deploy-qwen4.sh up --checkpoint fp8       # FP8 + MTP (memory-friendlier alternative)
-#   ./deploy-qwen4.sh up --checkpoint nvfp4     # third-party NVFP4 checkpoint
+#   ./deploy-qwen4.sh up                        # NVFP4 + MTP (default; vendor DGX Spark cell)
+#   ./deploy-qwen4.sh up --checkpoint fp8       # FP8 + MTP (official checkpoint, more headroom)
+#   ./deploy-qwen4.sh up --checkpoint bf16      # BF16 + MTP (max fidelity, file-backed PLE)
+#   ./deploy-qwen4.sh up --speculative dflash2  # DFlash2 — needs custom SGLang build
+#                                               (see README + the script's refusal guard)
 #   ./deploy-qwen4.sh up --speculative none     # no speculative decoding
 #   ./deploy-qwen4.sh up --text-only            # disable multimodal serving
 #   ./deploy-qwen4.sh up --dry-run              # print the container command
@@ -75,8 +80,9 @@ SERVED_NAME="${SERVED_NAME:-qwen4-35b-a3b}"
 PORT="${PORT:-30000}"
 CTX="${CTX:-262144}"
 IMAGE="${IMAGE:-lmsysorg/sglang:qwen4}"
-CHECKPOINT="${CHECKPOINT:-bf16}"
+CHECKPOINT="${CHECKPOINT:-nvfp4}"
 SPECULATIVE="${SPECULATIVE:-mtp}"
+ACK_DFLASH2_TAPS="${ACK_DFLASH2_TAPS:-0}"
 MEMFRAC="${MEMFRAC:-}"
 USER_MEMFRAC=0
 USER_MODEL=0
@@ -117,6 +123,7 @@ while [[ $# -gt 0 ]]; do
     --wait)        WAIT="$2"; shift ;;
     --text-only)   MULTIMODAL=0 ;;
     --no-metrics)  METRICS=0 ;;
+    --ack-dflash2-taps) ACK_DFLASH2_TAPS=1 ;;
     -h|--help)     usage; exit 0 ;;
     *) die "unknown flag: $1 (try --help)" ;;
   esac
@@ -126,7 +133,7 @@ done
 # ---------- checkpoint presets ----------
 checkpoint_default_memfrac() {
   case "$CHECKPOINT" in
-    fp8)   printf '%s' "0.60" ;;   # None/MTP per vendor DGX Spark guidance
+    fp8)   [[ "$SPECULATIVE" == "dflash2" ]] && printf '%s' "0.65" || printf '%s' "0.60" ;;
     bf16)  printf '%s' "0.70" ;;
     nvfp4) printf '%s' "0.65" ;;
   esac
@@ -145,9 +152,29 @@ case "$CHECKPOINT" in
 esac
 
 case "$SPECULATIVE" in
-  none|mtp) ;;
-  *) die "--speculative must be none|mtp (got '$SPECULATIVE'); DFlash2 is documented in the README, not wired in" ;;
+  none|mtp|dflash2) ;;
+  *) die "--speculative must be none|mtp|dflash2 (got '$SPECULATIVE')" ;;
 esac
+
+# DFlash2 guard: the hidden-state capture taps are not in the published image.
+if [[ "$SPECULATIVE" == "dflash2" ]]; then
+  if [[ "$CHECKPOINT" == "bf16" ]]; then
+    die "no bf16 + dflash2 cell on DGX Spark (the vendor matrix has dflash2 on fp8/nvfp4 only) — use --checkpoint nvfp4 or --checkpoint fp8"
+  fi
+  if [[ "$IMAGE" == "lmsysorg/sglang:qwen4" && "$ACK_DFLASH2_TAPS" != "1" ]]; then
+    cat >&2 <<'ERR'
+error: --speculative dflash2 needs an SGLang build that captures the Qwen4
+DFlash taps (radixark/sglang-day0-qwen4 at e5465283 — not the published
+lmsysorg/sglang:qwen4 image). The draft also runs BF16 KV (target KV falls
+back to BF16), and acceptance numbers are at ~40K context, not full 1M.
+
+To proceed: build or pull that build and set --image / IMAGE, and pass
+--ack-dflash2-taps. If you intend to run it on the published image, expect a
+CUDA graph capture failure — that failure is the guardrail, not a typo.
+ERR
+    exit 1
+  fi
+fi
 
 (( USER_MODEL )) || MODEL="$(checkpoint_default_model)"
 (( USER_MEMFRAC )) || MEMFRAC="$(checkpoint_default_memfrac)"
@@ -243,6 +270,12 @@ build_server_args() {
                --speculative-num-steps 3
                --speculative-eagle-topk 1
                --speculative-num-draft-tokens 4)
+  elif [[ "$SPECULATIVE" == "dflash2" ]]; then
+    SRV_ARGS+=(--speculative-algorithm DFLASH
+               --speculative-draft-model-path RadixArk/Qwen4-35B-A3B-Dflash2
+               --speculative-dflash-block-size 8
+               --speculative-draft-kv-cache-dtype bf16
+               --speculative-use-block-verification)
   fi
 }
 
@@ -267,6 +300,9 @@ cmd_up() {
   fi
 
   log "starting $NAME (checkpoint=$CHECKPOINT spec=$SPECULATIVE ctx=$CTX memfrac=$MEMFRAC model=$MODEL port=$PORT)"
+  if [[ "$SPECULATIVE" == "dflash2" ]]; then
+    log "NOTE: DFlash2 is an opt-in profile — custom SGLang build required (see header); acceptance measured at ~40K context"
+  fi
   docker "${RUN_ARGS[@]}" "$IMAGE" "${SRV_ARGS[@]}" >/dev/null
   log "host networking: no PORTS entry in 'docker ps' is expected; the server binds 0.0.0.0:${PORT} on this host"
 
@@ -278,7 +314,7 @@ cmd_up() {
 
   if (( WAIT > 0 )); then
     local t0=$SECONDS last_note=0 tail_line
-    log "waiting up to ${WAIT}s (cold start downloads weights — ~56 GiB FP8 / ~106 GiB BF16 — then compiles kernels)"
+    log "waiting up to ${WAIT}s (cold start downloads weights — ~44 GiB NVFP4 / ~56 GiB FP8 / ~106 GiB BF16 — then compiles kernels)"
     while (( SECONDS - t0 < WAIT )); do
       if ready; then
         log "ready after $((SECONDS - t0))s"
