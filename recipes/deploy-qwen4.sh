@@ -18,9 +18,10 @@
 # (vendor DGX Spark cell, smallest footprint — see the research table below).
 #   nvfp4 (default) RadixArk/Qwen4-35B-A3B-NVFP4 (third-party) ~44 GiB incl.
 #                  ~19 GiB PLE table. --no-ple-offload-embedding (PLE in GPU) +
-#                  mem-fraction 0.85 (~109 GiB engine budget, ~19 GiB OS headroom
-#                  — the practical ceiling on a shared Spark; the vendor cell is
-#                  more conservative at 0.65). Third-party checkpoint — unverified.
+#                  mem-fraction 0.75 (~96 GiB engine budget; ~25 GB uncommitted
+#                  on a 128 GB box in practice — measured free memory at 0.85 was
+#                  only ~3.6 GB under load, so 0.75 is the safe default; the
+#                  vendor cell is 0.65). Third-party checkpoint — unverified.
 #   fp8            Qwen/Qwen4-35B-A3B-FP8  ~56 GiB incl. ~19 GiB PLE table. PLE
 #                  stays in unified memory; mem-fraction 0.60 (None/MTP) / 0.65
 #                  (DFlash2). Official checkpoint, verified cell, no NVMe
@@ -57,8 +58,9 @@
 # default (reasoning_effort=high, preserve_thinking); set
 # chat_template_kwargs.reasoning_effort per request ("xhigh"/"high"/"low"/"off").
 #
-# Memory: weights alone are ~44 GiB (NVFP4) against a 128 GiB unified box;
-# the engine budget at 0.85 (~108.8 GiB) leaves ~19.2 GiB for OS + services.
+# Memory: weights alone are ~44 GiB (NVFP4) against a 128 GB unified box;
+# the engine budget at 0.75 (~96 GiB) leaves ~25 GB uncommitted for OS,
+# ambient services, and on-demand engine growth (KV pool, graphs).
 # Change ONE knob per restart and re-check `free -g` — unified memory is
 # shared with the OS, and stacking knobs is the documented path to an OOM kill.
 #
@@ -138,7 +140,7 @@ checkpoint_default_memfrac() {
   case "$CHECKPOINT" in
     fp8)   [[ "$SPECULATIVE" == "dflash2" ]] && printf '%s' "0.65" || printf '%s' "0.60" ;;
     bf16)  printf '%s' "0.70" ;;
-    nvfp4) printf '%s' "0.85" ;;
+    nvfp4) printf '%s' "0.75" ;;
   esac
 }
 checkpoint_default_model() {
@@ -201,8 +203,10 @@ check_port() {
 
 check_memory() {
   # Engine reserves MEMFRAC of unified memory; the rest must survive the OS +
-  # other ambient services (~6-8 GiB). Below ~12 GiB headroom a shared GB10
-  # gets OOM-killed and needs a power cycle.
+  # other ambient services (~10 GiB measured on luna, and it grows under load).
+  # Below ~12 GiB headroom a shared GB10 gets OOM-killed and needs a power cycle.
+  # Note: this formula is optimistic — the engine grows under load and sparkDash
+  # free can run well below (1-MEMFRAC)*total. Check `free -g` under load.
   local total
   total=$(free -g 2>/dev/null | awk '/^Mem:/{print $2}') || total=""
   [[ -z "$total" ]] && return 0
@@ -211,7 +215,7 @@ check_memory() {
   if [[ -n "$headroom" ]] && (( headroom < 12 )); then
     die "mem-fraction ${MEMFRAC} leaves only ${headroom} GiB of ${total} GiB for OS + services — lower --memfrac (default $(checkpoint_default_memfrac))"
   fi
-  log "memory: ${total} GiB total, ${headroom} GiB for OS + services (mem-fraction ${MEMFRAC})"
+  log "memory: ${total} GiB total, ${headroom} GiB estimated OS + service headroom (formula; verify with free -g under load) (mem-fraction ${MEMFRAC})"
 }
 
 check_image_arch() {
@@ -303,6 +307,10 @@ cmd_up() {
   fi
 
   log "starting $NAME (checkpoint=$CHECKPOINT spec=$SPECULATIVE ctx=$CTX memfrac=$MEMFRAC model=$MODEL port=$PORT)"
+  # Guard estimate is OPTIMISTIC: observed on luna that model usage grows under
+  # load and sparkDash free runs well below (1-memfrac)*total. Check `free -g`
+  # under load after startup, not just the formula.
+
   if [[ "$SPECULATIVE" == "dflash2" ]]; then
     log "NOTE: DFlash2 is an opt-in profile — custom SGLang build required (see header); acceptance measured at ~40K context"
   fi

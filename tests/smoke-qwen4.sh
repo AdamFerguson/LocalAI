@@ -49,9 +49,9 @@ check_absent() {
   pass "$name"
 }
 
-check_dry_run "default dry-run (NVFP4+MTP; 0.85 ceiling on a shared Spark)" \
+check_dry_run "default dry-run (NVFP4+MTP; 0.75 safe default, measured 3.6 GB free at 0.85)" \
   "--name qwen4" "lmsysorg/sglang:qwen4" "RadixArk/Qwen4-35B-A3B-NVFP4" \
-  "--mem-fraction-static 0.85" "--no-ple-offload-embedding" \
+  "--mem-fraction-static 0.75" "--no-ple-offload-embedding" \
   "--trust-remote-code" "--tp 1" \
   "--qsa-indexer-dtype fp8_e4m3" "--linear-attn-prefill-backend flashinfer" \
   "--linear-attn-decode-backend flashinfer" "--mamba-ssm-dtype bfloat16" \
