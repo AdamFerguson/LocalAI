@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Hermetic smoke test for recipes/deploy-qwen4.sh — no docker, no network, no GPU.
+# Layers:
+#   1. bash -n syntax check
+#   2. dry-run assertions (FP8 default, BF16, NVFP4, --speculative none, --text-only, name override)
+#   3. refusal guards (unknown flag, bad checkpoint, bad speculative)
+# Exit code is non-zero if any check fails.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+RECIPE="recipes/deploy-qwen4.sh"
+
+FAILURES=0
+pass() { echo "  PASS  $1"; }
+fail() { echo "  FAIL  $1"; FAILURES=$((FAILURES+1)); }
+
+# --- 1. syntax ----------------------------------------------------------------
+if bash -n "$ROOT/$RECIPE"; then pass "bash -n recipes/deploy-qwen4.sh"; else fail "bash -n recipes/deploy-qwen4.sh"; fi
+
+# --- 2. dry-run assertions ----------------------------------------------------
+check_dry_run() {
+  local name="$1"; shift
+  local needles=()
+  while [[ "$1" != "--" ]]; do needles+=("$1"); shift; done
+  shift
+  local output
+  if ! output="$("$@" 2>&1)"; then
+    fail "$name: command exited non-zero ($output)"; return
+  fi
+  local needle
+  for needle in "${needles[@]}"; do
+    if [[ "$output" != *"$needle"* ]]; then
+      fail "$name: output missing '$needle' (got: $output)"; return
+    fi
+  done
+  pass "$name"
+}
+
+check_absent() {
+  local name="$1" absent="$2"; shift 2
+  if [[ "$1" == "--" ]]; then shift; fi
+  local output
+  if ! output="$("$@" 2>&1)"; then
+    fail "$name: command exited non-zero ($output)"; return
+  fi
+  if [[ "$output" == *"$absent"* ]]; then
+    fail "$name: output should not contain '$absent' (got: $output)"; return
+  fi
+  pass "$name"
+}
+
+check_dry_run "default dry-run (FP8, MTP, vendor flags)" \
+  "--name qwen4" "lmsysorg/sglang:qwen4" "Qwen/Qwen4-35B-A3B-FP8" \
+  "--mem-fraction-static 0.60" "--trust-remote-code" "--tp 1" \
+  "--qsa-indexer-dtype fp8_e4m3" "--linear-attn-prefill-backend flashinfer" \
+  "--linear-attn-decode-backend flashinfer" "--mamba-ssm-dtype bfloat16" \
+  "--reasoning-parser qwen4" "--tool-call-parser qwen4" \
+  "--speculative-algorithm NEXTN" "--speculative-num-steps 3" \
+  "--speculative-eagle-topk 1" "--speculative-num-draft-tokens 4" \
+  "--context-length 262144" "--max-running-requests 16" \
+  "--enable-multimodal" \
+  -- "$ROOT/$RECIPE" up --dry-run
+
+check_dry_run "bf16 checkpoint (Qwen repo, PLE file offload, 0.70)" \
+  "--name qwen4" "Qwen/Qwen4-35B-A3B " "--mem-fraction-static 0.70" \
+  "--ple-offload-backend file" \
+  -- "$ROOT/$RECIPE" up --checkpoint bf16 --dry-run
+
+check_dry_run "nvfp4 checkpoint (RadixArk, 0.65, PLE in GPU)" \
+  "RadixArk/Qwen4-35B-A3B-NVFP4" "--mem-fraction-static 0.65" \
+  "--no-ple-offload-embedding" \
+  -- "$ROOT/$RECIPE" up --checkpoint nvfp4 --dry-run
+
+check_absent "--speculative none drops NEXTN" "NEXTN" \
+  "$ROOT/$RECIPE" up --speculative none --dry-run
+
+check_dry_run "--text-only disables multimodal" "--disable-multimodal" \
+  -- "$ROOT/$RECIPE" up --text-only --dry-run
+
+check_absent "--text-only does not enable multimodal" "--enable-multimodal" \
+  -- "$ROOT/$RECIPE" up --text-only --dry-run
+
+check_dry_run "name override is echoed" "--name myqwen4" \
+  -- env NAME=myqwen4 "$ROOT/$RECIPE" up --dry-run
+
+check_dry_run "memfrac env override is echoed" "--mem-fraction-static 0.55" \
+  -- env MEMFRAC=0.55 "$ROOT/$RECIPE" up --dry-run
+
+# --- 3. refusal guards ---------------------------------------------------------
+refuse() {  # refuse <name> <needle-regex> <cmd...>
+  local name="$1" needle="$2"; shift 2
+  local out rc
+  out="$("$@" 2>&1)"; rc=$?
+  if [[ "$rc" != "0" && "$out" == *"$needle"* ]]; then
+    pass "$name"
+  else
+    fail "$name (rc=$rc, out=$out)"
+  fi
+}
+
+refuse "unknown flag refused" "unknown flag" \
+  "$ROOT/$RECIPE" up --not-a-real-flag --dry-run
+
+refuse "bad checkpoint refused" "--checkpoint must be" \
+  "$ROOT/$RECIPE" up --checkpoint fp9 --dry-run
+
+refuse "bad speculative refused" "--speculative must be" \
+  "$ROOT/$RECIPE" up --speculative dflash2 --dry-run
+
+echo
+if [[ "$FAILURES" == "0" ]]; then
+  echo "smoke-qwen4: all checks passed"
+  exit 0
+fi
+echo "smoke-qwen4: $FAILURES check(s) FAILED"
+exit 1

@@ -56,6 +56,7 @@ pool: ## print the KV pool size (and single-session context)
 test: ## run syntax + dry-run + fake-docker smoke tests
 	bash tests/smoke.sh
 	bash tests/smoke-lingsante.sh
+	bash tests/smoke-qwen4.sh
 
 .PHONY: help up-lingsante dry-run-lingsante status-lingsante verify-lingsante stop-lingsante logs-lingsante diag-lingsante pool-lingsante
 
@@ -84,5 +85,35 @@ diag-lingsante: ## full picture: container, logs, pool
 
 pool-lingsante: ## print the engine-reported context / KV pool
 	@./$(LINGSANTE) pool
+
+# ── Qwen4-35B-A3B recipe ────────────────────────────────────────────────────
+
+QWEN4 := recipes/deploy-qwen4.sh
+
+.PHONY: up-qwen4 dry-run-qwen4 status-qwen4 verify-qwen4 stop-qwen4 logs-qwen4 diag-qwen4 pool-qwen4
+
+up-qwen4: ## Qwen4-35B-A3B (FP8 + MTP) on a Spark — see the script's header
+	@./$(QWEN4) up $(ARGS)
+
+dry-run-qwen4: ## print the would-be container command for the Qwen4 profile (no start)
+	@./$(QWEN4) up --dry-run $(ARGS)
+
+status-qwen4: ## container status (name, running, readiness)
+	@./$(QWEN4) status
+
+verify-qwen4: ## fixed temperature-0 completion sanity check
+	@./$(QWEN4) verify
+
+stop-qwen4: ## stop and remove the container
+	@./$(QWEN4) down
+
+logs-qwen4: ## follow the server log
+	@./$(QWEN4) logs
+
+diag-qwen4: ## full picture: container, logs, pool
+	@./$(QWEN4) diag
+
+pool-qwen4: ## print the engine-reported context / KV pool
+	@./$(QWEN4) pool
 
 .DEFAULT_GOAL := help

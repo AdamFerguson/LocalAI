@@ -10,6 +10,7 @@ experiment notes only.
 |--------|--------------|
 | `deploy-inkling.sh` | Serve Thinking Machines' Inkling-2-Mini (looped MoE) on a DGX Spark with SGLang: single-replica TP=1 topology, tuned page-size, MoE fusion, optional DSpark or DFlash 2 speculative decoding. |
 | `deploy-lingsante.sh` | Research recipe for InclusionAI's LingSante-3.1-flash (560B MoE, 25B active, medical) on a 2× DGX Spark setup: refuses the vendor MXFP4 path that cannot fit, serves the one viable single-Spark profile (vcruz305 SAGE REXL3 1.51 bpw pack, ~106 GiB resident), and is honest about what is and is not proven. |
+| `deploy-qwen4.sh` | Qwen4-35B-A3B (Qwen's hybrid GDN + QSA MoE, 1M context) on a DGX Spark via SGLang: vendor DGX Spark recipe (FP8 default, optional BF16 file-backed PLE offload, optional third-party NVFP4), MTP speculative decoding, honest caveats. |
 
 ## Makefile
 
@@ -60,6 +61,52 @@ The engine serving the REXL3 pack is a third-party invocation this repo does
 not invent or verify; set `SERVE_CMD` (or `--serve-cmd`) to the exact
 exllamav3/TabbyAPI invocation before deploying. The pack is third-party —
 download it yourself (`hf download vcruz305/LingSante-3.1-Flash-REXL3-SAGE-1.51bpw --local-dir $PACK`).
+
+
+## Qwen4-35B-A3B on a single DGX Spark
+
+Qwen4-35B-A3B is Qwen's next-generation hybrid architecture: 40 layers of
+Gated DeltaNet linear attention interleaved 3:1 with Qwen Sparse Attention,
+256 routed experts (top-8) + 1 shared expert, hyper-connections, n-gram
+embeddings, an in-checkpoint MTP layer, and a 1M-token native context. It is
+**not in an SGLang release yet** — the supported path is the
+`lmsysorg/sglang:qwen4` docker image (see the SGLang cookbook, Deployment
+section). The recipe serves it on a single Spark, TP=1, using the vendor DGX
+Spark cells.
+
+```bash
+./recipes/deploy-qwen4.sh up                   # FP8 + MTP (default)
+./recipes/deploy-qwen4.sh up --checkpoint bf16 # BF16 + file-backed PLE offload
+./recipes/deploy-qwen4.sh up --checkpoint nvfp4  # third-party NVFP4 checkpoint
+./recipes/deploy-qwen4.sh up --speculative none  # no speculative decoding
+./recipes/deploy-qwen4.sh up --dry-run
+```
+
+**Checkpoints** (separate repos, switch with `--checkpoint`):
+- `fp8` (default): `Qwen/Qwen4-35B-A3B-FP8`, ~56 GiB incl. PLE — PLE stays in
+  unified memory, mem-fraction 0.60.
+- `bf16`: `Qwen/Qwen4-35B-A3B`, ~106 GiB incl. ~38 GiB PLE — file-backed PLE
+  offload (`--ple-offload-backend file`, ~8 GiB resident-set cap) + mem-fraction
+  0.70. Vendor-documented but **not re-measured in this repo**; prefer FP8.
+- `nvfp4`: `RadixArk/Qwen4-35B-A3B-NVFP4` (third-party), ~44 GiB incl. PLE —
+  `--no-ple-offload-embedding` + mem-fraction 0.65. Third-party, unverified here.
+
+**Spec:** default MTP via NEXTN `3/1/4` (in-checkpoint head). SGLang resets
+`--max-running-requests` to 48 with MTP when the flag is unset, so the recipe
+always passes an explicit value (default 16; override with
+`--max-running-requests`). `--speculative none` drops speculative decoding.
+DFlash2 (`RadixArk/Qwen4-35B-A3B-Dflash2`, block_size=8) is documented in the
+cookbook but deliberately not wired in — gate it on a deterministic completion
+before trusting it.
+
+**Guardrails:** mem-fraction leaves ≥12 GiB of unified memory to the OS and ambient
+services or the script refuses to start. Change one knob per restart; unified
+memory is shared with the OS. First start downloads ~56 GiB (FP8) / ~106 GiB
+(BF16) and compiles kernels — allow 20–40 minutes cold.
+
+`make test` runs the hermetic smoke checks (no GPU/docker). Recipe is **not
+re-measured in this repo** — gate on a deterministic completion before
+trusting in production.
 
 ## Contributing recipes
 
