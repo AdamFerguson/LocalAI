@@ -99,10 +99,11 @@ Spark cells.
 The default emits the vendor DGX Spark `nvfp4 × mtp` cell verbatim (RadixArk
 repo, `--no-ple-offload-embedding`, mem-fraction 0.65, NEXTN 3/1/4, FP8 QSA
 indexer, FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus
-`--context-length 262144` and `--max-running-requests 16` — the vendor cells
-leave both unset (the former would request the full 1M native context, which
-does not fit a 128 GiB Spark at these mem-fractions; the latter is reset to
-48 by SGLang when MTP is on and the flag is omitted).
+`--context-length 1048576` and `--max-running-requests 16` — the vendor cells
+leave both unset; the recipe pins the latter (SGLang resets it to 48 when MTP
+is on and the flag is omitted) and passes the full 1M native context length.
+The engine prints the actual KV pool at startup and warns if the requested
+context exceeds it — see Max concurrency below.
 
 **Research verdicts** (SGLang cookbook, DGX Spark, 35B-A3B cells — all marked
 verified by the vendor, none re-measured in this repo):
@@ -133,13 +134,29 @@ verified by the vendor, none re-measured in this repo):
   defaults, and you should gate on a deterministic completion first.
 - **Cache settings: radix cache ON (default).** The vendor DGX Spark cells do
   not set `--max-total-tokens` and only tight 32 GB/16 GB cells disable radix
-  cache or cap context. `--context-length` is capped at 262144 by default (the
-  full 1M native claim does not fit this box at these mem-fractions); raise
-  `--ctx` with `--memfrac` only after watching the engine's
-  `max_total_num_tokens`.
+  cache or cap context. `--context-length` defaults to the full native
+  1,048,576. The engine reports its actual KV pool at startup — with 0.65
+  mem-fraction on a 128 GiB Spark you should expect the pool to hold only a
+  couple of full-context sessions (see Max concurrency), not the full 1M
+  context per slot; check the pool line and raise `--memfrac` if you need
+  more.
 - **`--max-running-requests`: explicit 16 (default).** SGLang resets it to 48
   when MTP is on and the flag is omitted. Drop toward 4 on tight boxes (the
-  32 GB RTX 5090 MTP cell uses 4).
+  32 GB RTX 5090 MTP cell uses 4). With the full 1M context default,
+  **16 slots reflect only the slot cap, not a 16-session allowance** — see
+  below.
+
+**Max concurrency at full 1M context.** A complete 1M-context session is the
+worst case; the engine's actual KV pool (printed as `max_total_num_tokens`
+after startup) is the binding constraint. On one 128 GiB Spark with NVFP4
+weights (~44 GiB) and mem-fraction 0.65, the static pool is on the order of
+~35 GiB — a 1M session needs a big fraction of that, so realistic
+full-context concurrency is **1–2 sessions**, not 16. The slot cap is about
+how many requests get admitted, not how many can fit: 16 slots of *short*
+requests (8–32K context) will fit comfortably, but 16 concurrent *full-window*
+requests will be rejected (or queue) the moment the pool is exhausted. Raise
+`--memfrac` (0.70 leaves ~38 GiB to the OS, still safe) or lower
+`--context-length` if you need more concurrent long sessions.
 
 **Guardrails:** mem-fraction leaves ≥12 GiB of unified memory to the OS and ambient
 services or the script refuses to start. Change one knob per restart; unified

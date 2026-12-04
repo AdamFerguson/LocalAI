@@ -39,8 +39,10 @@
 #   BF16), and the acceptance numbers are at ~40K context, not full 1M.
 #   Cache settings: radix cache ON (default; only tight 32GB/16GB cells
 #   disable it; RadixArk's own DFlash2 serving command disables it at 40K ctx).
-#   --context-length is capped at 262144 by default (full 1M is the native
-#   claim; it does not fit this box at these mem-fractions).
+#   --context-length defaults to the full native 1,048,576 (the model's
+#   training context). The engine prints max_total_num_tokens at startup and
+#   warns if the requested context exceeds the actual pool — check that line
+#   before trusting concurrent full-context sessions.
 #   --max-running-requests: SGLang resets it to 48 when MTP is on and the flag
 #   is unset (vendor warning) — always passed explicitly (default 16).
 #
@@ -78,7 +80,7 @@ set -euo pipefail
 NAME="${NAME:-qwen4}"
 SERVED_NAME="${SERVED_NAME:-qwen4-35b-a3b}"
 PORT="${PORT:-30000}"
-CTX="${CTX:-262144}"
+CTX="${CTX:-1048576}"
 IMAGE="${IMAGE:-lmsysorg/sglang:qwen4}"
 CHECKPOINT="${CHECKPOINT:-nvfp4}"
 SPECULATIVE="${SPECULATIVE:-mtp}"

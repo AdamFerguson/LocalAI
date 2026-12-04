@@ -58,7 +58,7 @@ check_dry_run "default dry-run (NVFP4+MTP, the vendor dgx-spark cell)" \
   "--reasoning-parser qwen4" "--tool-call-parser qwen4" \
   "--speculative-algorithm NEXTN" "--speculative-num-steps 3" \
   "--speculative-eagle-topk 1" "--speculative-num-draft-tokens 4" \
-  "--context-length 262144" "--max-running-requests 16" \
+  "--context-length 1048576" "--max-running-requests 16" \
   "--enable-multimodal" \
   -- "$ROOT/$RECIPE" up --dry-run
 
