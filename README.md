@@ -97,7 +97,7 @@ Spark cells.
 ```
 
 The default emits the vendor DGX Spark `nvfp4 × mtp` cell verbatim (RadixArk
-repo, `--no-ple-offload-embedding`, mem-fraction 0.65, NEXTN 3/1/4, FP8 QSA
+repo, `--no-ple-offload-embedding`, mem-fraction 0.85, NEXTN 3/1/4, FP8 QSA
 indexer, FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus
 `--context-length 1048576` and `--max-running-requests 16` — the vendor cells
 leave both unset; the recipe pins the latter (SGLang resets it to 48 when MTP
@@ -110,7 +110,7 @@ verified by the vendor, none re-measured in this repo):
 
 - **Quantization: NVFP4 at default, FP8/BF16 as alternatives.** NVFP4
   (`RadixArk/Qwen4-35B-A3B-NVFP4`, ~44 GiB, incl. ~19 GiB PLE) —
-  `--no-ple-offload-embedding` + mem-fraction 0.65 — is the smallest footprint
+  `--no-ple-offload-embedding` + mem-fraction 0.85 (~19 GiB OS headroom — the practical ceiling on a shared Spark; the vendor cell is more conservative at 0.65) — is the smallest footprint
   (most KV headroom) but is a third-party checkpoint; quality is unverified.
   FP8 (`Qwen/Qwen4-35B-A3B-FP8`, ~56 GiB, incl. ~19 GiB PLE) — PLE in unified
   memory + mem-fraction 0.60 — is the official checkpoint (verified cell),
@@ -135,11 +135,11 @@ verified by the vendor, none re-measured in this repo):
 - **Cache settings: radix cache ON (default).** The vendor DGX Spark cells do
   not set `--max-total-tokens` and only tight 32 GB/16 GB cells disable radix
   cache or cap context. `--context-length` defaults to the full native
-  1,048,576. The engine reports its actual KV pool at startup — with 0.65
-  mem-fraction on a 128 GiB Spark you should expect the pool to hold only a
-  couple of full-context sessions (see Max concurrency), not the full 1M
-  context per slot; check the pool line and raise `--memfrac` if you need
-  more.
+  1,048,576. The engine reports its actual KV pool at startup — with 0.85
+  mem-fraction on a 128 GiB Spark (engine budget ~109 GiB, ~19 GiB for the
+  OS) a single full-context session fits comfortably, but the pool cannot
+  serve a lot of 1M requests at once (see Max concurrency); check the pool
+  line and adjust `--memfrac`/`--context-length` if you need more.
 - **`--max-running-requests`: explicit 16 (default).** SGLang resets it to 48
   when MTP is on and the flag is omitted. Drop toward 4 on tight boxes (the
   32 GB RTX 5090 MTP cell uses 4). With the full 1M context default,
@@ -149,24 +149,24 @@ verified by the vendor, none re-measured in this repo):
 **Max concurrency at full 1M context.** A complete 1M-context session is the
 worst case; the engine's actual KV pool (printed as `max_total_num_tokens`
 after startup) is the binding constraint. On one 128 GiB Spark with NVFP4
-weights (~44 GiB) and mem-fraction 0.65, the static pool is on the order of
-~35 GiB — a 1M session needs a big fraction of that, so realistic
-full-context concurrency is **1–2 sessions**, not 16. The slot cap is about
+weights (~44 GiB) and mem-fraction 0.85 (engine budget ~109 GiB,
+~65 GiB for KV), a 1M session needs a modest fraction of the pool —
+realistic full-context concurrency is **2–4 sessions**, not 16. The slot cap is about
 how many requests get admitted, not how many can fit: 16 slots of *short*
 requests (8–32K context) will fit comfortably, but 16 concurrent *full-window*
 requests will be rejected (or queue) the moment the pool is exhausted. Raise
-`--memfrac` (0.70 leaves ~38 GiB to the OS, still safe) or lower
-`--context-length` if you need more concurrent long sessions.
+`--memfrac` (0.75 leaves ~32 GiB to the OS, but 0.85 is the ceiling
+the recipe documents) if you need more concurrent long sessions.
 
 **Guardrails:** mem-fraction leaves ≥12 GiB of unified memory to the OS and ambient
 services or the script refuses to start. Change one knob per restart; unified
 memory is shared with the OS. First start downloads ~44 GiB (NVFP4) and compiles
 kernels — allow 20–40 minutes cold.
 
-**Headroom on a Spark.** The vendor cell leaves ~45 GiB to the OS. If your
-Spark is otherwise idle, a bigger static pool is easy: `--memfrac 0.70` keeps
-~38 GiB for the OS and grows the KV pool materially (~6 GiB per notch of
-mem-fraction). 0.75 is still safe with headroom above the guard. The
+**Headroom on a Spark.** The vendor cell leaves ~45 GiB to the OS. Raising
+mem-fraction grows the KV pool fastest toward the OS floor — 0.85 leaves
+~19 GiB for the OS, matching the inkling agents-profile reasoning on a
+shared Spark, and the script refuses anything below 12 GiB headroom. The
 `--max-running-requests 16` slot count is intentionally unchanged — raise
 mem-fraction only to give the pool more room, not to buy more concurrent
 full-context sessions.

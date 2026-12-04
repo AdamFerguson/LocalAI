@@ -18,8 +18,9 @@
 # (vendor DGX Spark cell, smallest footprint — see the research table below).
 #   nvfp4 (default) RadixArk/Qwen4-35B-A3B-NVFP4 (third-party) ~44 GiB incl.
 #                  ~19 GiB PLE table. --no-ple-offload-embedding (PLE in GPU) +
-#                  mem-fraction 0.65. Verified cell by the vendor, but the
-#                  checkpoint itself is third-party and quality is unverified.
+#                  mem-fraction 0.85 (~109 GiB engine budget, ~19 GiB OS headroom
+#                  — the practical ceiling on a shared Spark; the vendor cell is
+#                  more conservative at 0.65). Third-party checkpoint — unverified.
 #   fp8            Qwen/Qwen4-35B-A3B-FP8  ~56 GiB incl. ~19 GiB PLE table. PLE
 #                  stays in unified memory; mem-fraction 0.60 (None/MTP) / 0.65
 #                  (DFlash2). Official checkpoint, verified cell, no NVMe
@@ -57,7 +58,7 @@
 # chat_template_kwargs.reasoning_effort per request ("xhigh"/"high"/"low"/"off").
 #
 # Memory: weights alone are ~44 GiB (NVFP4) against a 128 GiB unified box;
-# the engine budget at 0.65 (~83.2 GiB) leaves ~44.8 GiB for OS + services.
+# the engine budget at 0.85 (~108.8 GiB) leaves ~19.2 GiB for OS + services.
 # Change ONE knob per restart and re-check `free -g` — unified memory is
 # shared with the OS, and stacking knobs is the documented path to an OOM kill.
 #
@@ -137,7 +138,7 @@ checkpoint_default_memfrac() {
   case "$CHECKPOINT" in
     fp8)   [[ "$SPECULATIVE" == "dflash2" ]] && printf '%s' "0.65" || printf '%s' "0.60" ;;
     bf16)  printf '%s' "0.70" ;;
-    nvfp4) printf '%s' "0.65" ;;
+    nvfp4) printf '%s' "0.85" ;;
   esac
 }
 checkpoint_default_model() {
