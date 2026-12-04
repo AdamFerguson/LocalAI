@@ -2,7 +2,7 @@
 # Hermetic smoke test for recipes/deploy-qwen4.sh — no docker, no network, no GPU.
 # Layers:
 #   1. bash -n syntax check
-#   2. dry-run assertions (FP8 default, BF16, NVFP4, --speculative none, --text-only, name override)
+#   2. dry-run assertions (BF16 default, FP8, NVFP4, --speculative none, --text-only, name override)
 #   3. refusal guards (unknown flag, bad checkpoint, bad speculative)
 # Exit code is non-zero if any check fails.
 set -uo pipefail
@@ -49,9 +49,10 @@ check_absent() {
   pass "$name"
 }
 
-check_dry_run "default dry-run (FP8, MTP, vendor flags)" \
-  "--name qwen4" "lmsysorg/sglang:qwen4" "Qwen/Qwen4-35B-A3B-FP8" \
-  "--mem-fraction-static 0.60" "--trust-remote-code" "--tp 1" \
+check_dry_run "default dry-run (BF16+MTP, the vendor dgx-spark cell)" \
+  "--name qwen4" "lmsysorg/sglang:qwen4" "Qwen/Qwen4-35B-A3B " \
+  "--mem-fraction-static 0.70" "--ple-offload-backend file" \
+  "--trust-remote-code" "--tp 1" \
   "--qsa-indexer-dtype fp8_e4m3" "--linear-attn-prefill-backend flashinfer" \
   "--linear-attn-decode-backend flashinfer" "--mamba-ssm-dtype bfloat16" \
   "--reasoning-parser qwen4" "--tool-call-parser qwen4" \
@@ -61,10 +62,9 @@ check_dry_run "default dry-run (FP8, MTP, vendor flags)" \
   "--enable-multimodal" \
   -- "$ROOT/$RECIPE" up --dry-run
 
-check_dry_run "bf16 checkpoint (Qwen repo, PLE file offload, 0.70)" \
-  "--name qwen4" "Qwen/Qwen4-35B-A3B " "--mem-fraction-static 0.70" \
-  "--ple-offload-backend file" \
-  -- "$ROOT/$RECIPE" up --checkpoint bf16 --dry-run
+check_dry_run "fp8 checkpoint (Qwen repo, PLE in unified memory, 0.60)" \
+  "Qwen/Qwen4-35B-A3B-FP8" "--mem-fraction-static 0.60" \
+  -- "$ROOT/$RECIPE" up --checkpoint fp8 --dry-run
 
 check_dry_run "nvfp4 checkpoint (RadixArk, 0.65, PLE in GPU)" \
   "RadixArk/Qwen4-35B-A3B-NVFP4" "--mem-fraction-static 0.65" \

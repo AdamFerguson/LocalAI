@@ -14,49 +14,51 @@
 # defaults to that image. The Python/source path (pull-request branch) is left
 # to the user; see the cookbook Deployment section.
 #
-# Checkpoints (separate repos, switch with --checkpoint):
-#   fp8 (default)  Qwen/Qwen4-35B-A3B-FP8  ~56 GiB incl. PLE table. PLE stays
-#                  in unified memory; mem-fraction 0.60 (None/MTP) or 0.65
-#                  (DFlash2 — not wired in here).
-#   bf16           Qwen/Qwen4-35B-A3B       ~106 GiB incl. ~38 GiB PLE table.
+# Checkpoints (separate repos, switch with --checkpoint). Default is bf16 + MTP
+# (the vendor DGX Spark verified cell — see the research table below).
+#   bf16 (default) Qwen/Qwen4-35B-A3B       ~106 GiB incl. ~38 GiB PLE table.
 #                  File-backed PLE offload (--ple-offload-backend file, ~8 GiB
-#                  resident-set cap) + mem-fraction 0.70. NOTE: the file-backed
-#                  path is a vendor-documented but not re-measured-in-this-repo
-#                  choice; the FP8 profile is the safer default.
+#                  resident-set cap) + mem-fraction 0.70. Verified on the vendor
+#                  DGX Spark matrix, but not re-measured in this repo.
+#   fp8            Qwen/Qwen4-35B-A3B-FP8  ~56 GiB incl. ~19 GiB PLE table. PLE
+#                  stays in unified memory; mem-fraction 0.60 (None/MTP). The
+#                  official memory-friendlier alternative — no NVMe dependency,
+#                  more KV headroom than BF16. Verified on the vendor DGX Spark
+#                  matrix.
 #   nvfp4          RadixArk/Qwen4-35B-A3B-NVFP4 (third-party) ~44 GiB incl. ~19
 #                  GiB PLE table. --no-ple-offload-embedding (PLE in GPU) +
-#                  mem-fraction 0.65. Third-party checkpoint — unverified here.
+#                  mem-fraction 0.65. Third-party checkpoint — unverified.
+#
+# Research verdicts (SGLang cookbook, DGX Spark cells — all marked verified:true):
+#   MTP (NEXTN 3/1/4) beats DFlash2 here. DFlash2 needs the Qwen4 DFlash
+#   hidden-state capture change that is NOT yet in the published qwen4 image,
+#   and the draft runs BF16 KV (the target also falls back to BF16 KV instead
+#   of the default FP4 KV). It is documented in the README but NOT wired in
+#   here. MTP: in-checkpoint head, no extra draft repo, nothing to patch.
+#   Cache settings: radix cache ON (default; only tight 32GB/16GB cells
+#   disable it). --context-length is capped at 262144 by default (full 1M is
+#   the native claim; it does not fit this box at these mem-fractions).
+#   --max-running-requests: SGLang resets it to 48 when MTP is on and the flag
+#   is unset (vendor warning) — always passed explicitly (default 16).
 #
 # Common to all: --trust-remote-code, --qsa-indexer-dtype fp8_e4m3,
 # --linear-attn-prefill-backend/--linear-attn-decode-backend flashinfer,
 # --mamba-ssm-dtype bfloat16, --reasoning-parser qwen4, --tool-call-parser qwen4,
 # --tp 1 (TP>1 is not covered here — the Spark recipe is single-node).
 #
-# Speculative decoding: default MTP (in-checkpoint head via NEXTN 3/1/4).
-#   --speculative none  runs without speculative decoding (use the cookbook's
-#                      bf16/fp8 sizing; MTP is the expected default).
-#   DFlash2 (RadixArk/Qwen4-35B-A3B-Dflash2, block_size=8) is documented in
-#   the cookbook but deliberately NOT wired in here — gate it on a
-#   deterministic completion before trusting it; see README.
-#
-# --max-running-requests: SGLang resets it to 48 when MTP is on and the flag
-# is unset — we always pass an explicit value (default 16, override with
-# --max-running-requests) sized for your target concurrency.
-#
 # Sampling: the checkpoint ships generation_config.json defaults — leave
 # sampling unset in requests and SGLang inherits them. Thinking mode is on by
 # default (reasoning_effort=high, preserve_thinking); set
 # chat_template_kwargs.reasoning_effort per request ("xhigh"/"high"/"low"/"off").
 #
-# Memory defaults follow the vendor DGX Spark section; weights alone are ~56 GiB
-# (FP8) against a 128 GiB unified box, leaving ~29 GiB headroom for OS +
-# services at 0.60. Change ONE knob per restart and re-check `free -g` —
+# Memory: weights alone are ~106 GiB (BF16) against a 128 GiB unified box;
+# the engine budget at 0.70 (~89.6 GiB) leaves ~38 GiB for OS + services. Change ONE knob per restart and re-check `free -g` —
 # unified memory is shared with the OS, and stacking knobs is the documented
 # path to an OOM kill.
 #
 # Usage:
-#   ./deploy-qwen4.sh up                        # FP8 + MTP (default)
-#   ./deploy-qwen4.sh up --checkpoint bf16      # BF16 + file-backed PLE offload
+#   ./deploy-qwen4.sh up                        # BF16 + MTP (default; vendor DGX Spark cell)
+#   ./deploy-qwen4.sh up --checkpoint fp8       # FP8 + MTP (memory-friendlier alternative)
 #   ./deploy-qwen4.sh up --checkpoint nvfp4     # third-party NVFP4 checkpoint
 #   ./deploy-qwen4.sh up --speculative none     # no speculative decoding
 #   ./deploy-qwen4.sh up --text-only            # disable multimodal serving
@@ -73,7 +75,7 @@ SERVED_NAME="${SERVED_NAME:-qwen4-35b-a3b}"
 PORT="${PORT:-30000}"
 CTX="${CTX:-262144}"
 IMAGE="${IMAGE:-lmsysorg/sglang:qwen4}"
-CHECKPOINT="${CHECKPOINT:-fp8}"
+CHECKPOINT="${CHECKPOINT:-bf16}"
 SPECULATIVE="${SPECULATIVE:-mtp}"
 MEMFRAC="${MEMFRAC:-}"
 USER_MEMFRAC=0

@@ -10,7 +10,7 @@ experiment notes only.
 |--------|--------------|
 | `deploy-inkling.sh` | Serve Thinking Machines' Inkling-2-Mini (looped MoE) on a DGX Spark with SGLang: single-replica TP=1 topology, tuned page-size, MoE fusion, optional DSpark or DFlash 2 speculative decoding. |
 | `deploy-lingsante.sh` | Research recipe for InclusionAI's LingSante-3.1-flash (560B MoE, 25B active, medical) on a 2× DGX Spark setup: refuses the vendor MXFP4 path that cannot fit, serves the one viable single-Spark profile (vcruz305 SAGE REXL3 1.51 bpw pack, ~106 GiB resident), and is honest about what is and is not proven. |
-| `deploy-qwen4.sh` | Qwen4-35B-A3B (Qwen's hybrid GDN + QSA MoE, 1M context) on a DGX Spark via SGLang: vendor DGX Spark recipe (FP8 default, optional BF16 file-backed PLE offload, optional third-party NVFP4), MTP speculative decoding, honest caveats. |
+| `deploy-qwen4.sh` | Qwen4-35B-A3B (Qwen's hybrid GDN + QSA MoE, 1M context) on a DGX Spark via SGLang: the vendor DGX Spark cells (BF16+MTP default, optional FP8, optional third-party NVFP4), explicit `--max-running-requests`, honest caveats. |
 
 ## Makefile
 
@@ -75,34 +75,56 @@ section). The recipe serves it on a single Spark, TP=1, using the vendor DGX
 Spark cells.
 
 ```bash
-./recipes/deploy-qwen4.sh up                   # FP8 + MTP (default)
-./recipes/deploy-qwen4.sh up --checkpoint bf16 # BF16 + file-backed PLE offload
+./recipes/deploy-qwen4.sh up                   # BF16 + MTP (default; vendor DGX Spark cell)
+./recipes/deploy-qwen4.sh up --checkpoint fp8  # FP8 + MTP (the memory-friendlier verified cell)
 ./recipes/deploy-qwen4.sh up --checkpoint nvfp4  # third-party NVFP4 checkpoint
 ./recipes/deploy-qwen4.sh up --speculative none  # no speculative decoding
 ./recipes/deploy-qwen4.sh up --dry-run
 ```
 
-**Checkpoints** (separate repos, switch with `--checkpoint`):
-- `fp8` (default): `Qwen/Qwen4-35B-A3B-FP8`, ~56 GiB incl. PLE — PLE stays in
-  unified memory, mem-fraction 0.60.
-- `bf16`: `Qwen/Qwen4-35B-A3B`, ~106 GiB incl. ~38 GiB PLE — file-backed PLE
-  offload (`--ple-offload-backend file`, ~8 GiB resident-set cap) + mem-fraction
-  0.70. Vendor-documented but **not re-measured in this repo**; prefer FP8.
-- `nvfp4`: `RadixArk/Qwen4-35B-A3B-NVFP4` (third-party), ~44 GiB incl. PLE —
-  `--no-ple-offload-embedding` + mem-fraction 0.65. Third-party, unverified here.
+The default emits the vendor DGX Spark `bf16 × mtp` cell verbatim (Qwen repo,
+`--ple-offload-backend file`, mem-fraction 0.70, NEXTN 3/1/4, FP8 QSA indexer,
+FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus `--context-length
+262144` and `--max-running-requests 16` — the vendor cells leave both unset
+(the former would request the full 1M native context, which does not fit a
+128 GiB Spark at these mem-fractions; the latter is reset to 48 by SGLang when
+MTP is on and the flag is omitted).
 
-**Spec:** default MTP via NEXTN `3/1/4` (in-checkpoint head). SGLang resets
-`--max-running-requests` to 48 with MTP when the flag is unset, so the recipe
-always passes an explicit value (default 16; override with
-`--max-running-requests`). `--speculative none` drops speculative decoding.
-DFlash2 (`RadixArk/Qwen4-35B-A3B-Dflash2`, block_size=8) is documented in the
-cookbook but deliberately not wired in — gate it on a deterministic completion
-before trusting it.
+**Research verdicts** (SGLang cookbook, DGX Spark, 35B-A3B cells — all marked
+verified by the vendor):
+
+- **Speculative decoding: MTP (NEXTN 3/1/4), not DFlash2.** MTP uses the
+  in-checkpoint head — no extra draft repo, nothing to patch. DFlash2
+  (`RadixArk/Qwen4-35B-A3B-Dflash2`, block_size=8) needs the Qwen4 DFlash
+  hidden-state capture change **not yet in the published `:qwen4` image**, and
+  the draft runs BF16 KV (the target also falls back to BF16 KV instead of the
+  default FP4 KV). It is documented here but deliberately not wired in; gate
+  it on a deterministic completion if you move to a branch build.
+- **Quantization: BF16 at default (the vendor-verified cell), FP8 as the
+  memory-friendlier alternative.** BF16 (~106 GiB, incl. ~38 GiB PLE) uses
+  file-backed PLE offload (`--ple-offload-backend file`, ~8 GiB resident-set
+  cap) + mem-fraction 0.70 — the highest-fidelity official checkpoint, but
+  the PLE table streams from local NVMe. FP8 (`Qwen/Qwen4-35B-A3B-FP8`, ~56 GiB,
+  incl. ~19 GiB PLE) keeps PLE in unified memory + mem-fraction 0.60 — more KV
+  headroom, no NVMe dependency, official; verified cell. NVFP4
+  (`RadixArk/Qwen4-35B-A3B-NVFP4`, ~44 GiB, incl. ~19 GiB PLE) uses
+  `--no-ple-offload-embedding` + mem-fraction 0.65 — best memory margin but
+  third-party and unverified. **None are re-measured in this repo.**
+- **Cache settings: radix cache ON (default).** The vendor cells on this
+  hardware do not set `--max-total-tokens` and only tight 32 GB/16 GB cells
+  disable radix cache or cap context — FP8/BF16 DGX Spark cells run stock.
+  `--context-length` is capped at 262144 by default (the full 1M native claim
+  does not fit this box at these mem-fractions); raise `--ctx` with
+  `--memfrac` only after watching the engine's `max_total_num_tokens`.
+- **`--max-running-requests`: explicit 16 (default).** SGLang resets it to 48
+  when MTP is on and the flag is omitted. `--speculative none` or a tight box
+  (→ 4, like the 32 GB RTX 5090 cell) or `--checkpoint nvfp4` (→ 16, like the
+  5090 cell) may want a different value.
 
 **Guardrails:** mem-fraction leaves ≥12 GiB of unified memory to the OS and ambient
 services or the script refuses to start. Change one knob per restart; unified
-memory is shared with the OS. First start downloads ~56 GiB (FP8) / ~106 GiB
-(BF16) and compiles kernels — allow 20–40 minutes cold.
+memory is shared with the OS. First start downloads ~106 GiB (BF16) and compiles
+kernels — allow 20–40 minutes cold.
 
 `make test` runs the hermetic smoke checks (no GPU/docker). Recipe is **not
 re-measured in this repo** — gate on a deterministic completion before
