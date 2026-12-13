@@ -49,7 +49,7 @@ check_absent() {
   pass "$name"
 }
 
-check_dry_run "default dry-run (NVFP4+MTP; 0.75 safe default, measured 3.6 GB free at 0.85)" \
+check_dry_run "default dry-run (NVFP4+MTP; 0.75, ctx 262144 agent cap, pool pinned 524288)" \
   "--name qwen4" "lmsysorg/sglang:qwen4" "RadixArk/Qwen4-35B-A3B-NVFP4" \
   "--mem-fraction-static 0.75" "--no-ple-offload-embedding" \
   "--trust-remote-code" "--tp 1" \
@@ -58,9 +58,30 @@ check_dry_run "default dry-run (NVFP4+MTP; 0.75 safe default, measured 3.6 GB fr
   "--reasoning-parser qwen4" "--tool-call-parser qwen4" \
   "--speculative-algorithm NEXTN" "--speculative-num-steps 3" \
   "--speculative-eagle-topk 1" "--speculative-num-draft-tokens 4" \
-  "--context-length 1048576" "--max-running-requests 16" \
+  "--context-length 262144" "--max-running-requests 16" \
+  "--max-total-tokens 524288" "--oom-score-adj -900" \
   "--enable-multimodal" \
   -- "$ROOT/$RECIPE" up --dry-run
+
+check_dry_run "--ctx 1048576 opts into the full window" "--context-length 1048576" \
+  -- "$ROOT/$RECIPE" up --ctx 1048576 --dry-run
+
+check_dry_run "--mtp-steps 2 -> NEXTN 2/1/3" "--speculative-num-steps 2" \
+  "--speculative-num-draft-tokens 3" \
+  -- "$ROOT/$RECIPE" up --mtp-steps 2 --dry-run
+
+check_dry_run "--mtp-steps 1 -> NEXTN 1/1/2" "--speculative-num-steps 1" \
+  "--speculative-num-draft-tokens 2" \
+  -- "$ROOT/$RECIPE" up --mtp-steps 1 --dry-run
+
+check_absent "--max-total-tokens '' drops the pin" "--max-total-tokens" \
+  -- "$ROOT/$RECIPE" up --max-total-tokens "" --dry-run
+
+check_dry_run "--env passthrough reaches docker -e" "-e SGLANG_TEST_VAR=1" \
+  -- "$ROOT/$RECIPE" up --env SGLANG_TEST_VAR=1 --dry-run
+
+check_dry_run "--oom-score-adj override" "--oom-score-adj -500" \
+  -- "$ROOT/$RECIPE" up --oom-score-adj -500 --dry-run
 
 check_dry_run "fp8 checkpoint (Qwen repo, PLE in unified memory, 0.60)" \
   "Qwen/Qwen4-35B-A3B-FP8" "--mem-fraction-static 0.60" \
@@ -111,6 +132,9 @@ refuse "bf16 + DFlash2 (unsupported cell) is refused" "no bf16 + dflash2 cell" \
 
 refuse "bad speculative refused" "--speculative must be" \
   "$ROOT/$RECIPE" up --speculative wat --dry-run
+
+refuse "bad mtp-steps refused" "--mtp-steps must be" \
+  "$ROOT/$RECIPE" up --mtp-steps 9 --dry-run
 
 check_dry_run "DFlash2 with custom image + ack prints the DFLASH command" \
   "--speculative-algorithm DFLASH" "RadixArk/Qwen4-35B-A3B-Dflash2" \

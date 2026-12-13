@@ -41,12 +41,28 @@
 #   BF16), and the acceptance numbers are at ~40K context, not full 1M.
 #   Cache settings: radix cache ON (default; only tight 32GB/16GB cells
 #   disable it; RadixArk's own DFlash2 serving command disables it at 40K ctx).
-#   --context-length defaults to the full native 1,048,576 (the model's
-#   training context). The engine prints max_total_num_tokens at startup and
-#   warns if the requested context exceeds the actual pool — check that line
-#   before trusting concurrent full-context sessions.
+#   --context-length defaults to 262,144 for concurrent agent sessions. The
+#   full 1M native window OOMs a single Spark under concurrent long sessions
+#   (measured: 512K inputs dropping free memory to ~5.9 GiB, 1M not possible —
+#   dev.classmethod DGX Spark notes). Pass --ctx 1048576 to opt back into the
+#   full window on a quiet box. The engine prints max_total_num_tokens at
+#   startup and warns if the context exceeds the actual pool.
+#   --max-total-tokens defaults to 524,288 so the KV pool is a FIXED absolute
+#   size regardless of box state: mem-fraction-static is a fraction of memory
+#   free at STARTUP, so the auto-sized pool swings wildly (measured 895k tokens
+#   on an empty box vs ~263k with another model loaded). Pass
+#   --max-total-tokens "" to restore free-memory sizing.
 #   --max-running-requests: SGLang resets it to 48 when MTP is on and the flag
 #   is unset (vendor warning) — always passed explicitly (default 16).
+#   --oom-score-adj defaults to -900 so the host OOM killer targets other
+#   containers first (sglang dies last); pair with earlyoom + a systemd
+#   watchdog on the host so a crash self-heals (README "Surviving an OOM").
+#   --mtp-steps (1|2|3, default 3) sets NEXTN num-steps (draft-tokens=steps+1).
+#   Community data: MTP-2 beat MTP-3 by +15-25% on FP8+DFlash2 (rnijhara), and
+#   MTP-1 was best under multi-user concurrency on vLLM (MhaWay) — acceptance
+#   drops as batch grows. NOT re-measured on this NVFP4+MTP stack; try 2 then 1.
+#   --env KEY=VAL (repeatable) passes extra env (e.g. SGLANG_*) into the
+#   container for experiments such as a patched-image DFlash2 run.
 #
 # Common to all: --trust-remote-code, --qsa-indexer-dtype fp8_e4m3,
 # --linear-attn-prefill-backend/--linear-attn-decode-backend flashinfer,
@@ -71,19 +87,23 @@
 #   ./deploy-qwen4.sh up --speculative dflash2  # DFlash2 — needs custom SGLang build
 #                                               (see README + the script's refusal guard)
 #   ./deploy-qwen4.sh up --speculative none     # no speculative decoding
+#   ./deploy-qwen4.sh up --ctx 1048576          # full 1M context (opt-in; OOMs under concurrency)
+#   ./deploy-qwen4.sh up --mtp-steps 2          # MTP-2 (NEXTN 2/1/3) — see header
+#   ./deploy-qwen4.sh up --env SGLANG_FOO=1     # extra container env (repeatable)
 #   ./deploy-qwen4.sh up --text-only            # disable multimodal serving
 #   ./deploy-qwen4.sh up --dry-run              # print the container command
 #   ./deploy-qwen4.sh up --wait 120             # readiness wait (default 1800s)
 #   ./deploy-qwen4.sh status | logs | verify | down | diag | pool
 #
 # Env overrides: NAME, SERVED_NAME, PORT, CTX, MEMFRAC, IMAGE, MODEL,
-# MAX_RUNNING, SPECULATIVE, CHECKPOINT, WAIT, METRICS, MULTIMODAL
+# MAX_RUNNING, MAX_TOTAL_TOKENS, OOM_SCORE_ADJ, MTP_STEPS, SPECULATIVE,
+# CHECKPOINT, WAIT, METRICS, MULTIMODAL
 set -euo pipefail
 
 NAME="${NAME:-qwen4}"
 SERVED_NAME="${SERVED_NAME:-qwen4-35b-a3b}"
 PORT="${PORT:-30000}"
-CTX="${CTX:-1048576}"
+CTX="${CTX:-262144}"
 IMAGE="${IMAGE:-lmsysorg/sglang:qwen4}"
 CHECKPOINT="${CHECKPOINT:-nvfp4}"
 SPECULATIVE="${SPECULATIVE:-mtp}"
@@ -98,6 +118,10 @@ MAX_RUNNING="${MAX_RUNNING:-16}"
 WAIT="${WAIT:-1800}"
 METRICS="${METRICS:-1}"
 MULTIMODAL="${MULTIMODAL:-1}"
+MAX_TOTAL_TOKENS="${MAX_TOTAL_TOKENS-524288}"   # explicit empty disables the pin
+OOM_SCORE_ADJ="${OOM_SCORE_ADJ:--900}"
+MTP_STEPS="${MTP_STEPS:-3}"
+EXTRA_ENV=()
 DRY_RUN=0
 
 if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
@@ -125,6 +149,10 @@ while [[ $# -gt 0 ]]; do
     --image)       IMAGE="$2"; shift ;;
     --model)       MODEL="$2"; USER_MODEL=1; shift ;;
     --max-running-requests) MAX_RUNNING="$2"; shift ;;
+    --max-total-tokens) MAX_TOTAL_TOKENS="$2"; shift ;;
+    --oom-score-adj) OOM_SCORE_ADJ="$2"; shift ;;
+    --mtp-steps)   MTP_STEPS="$2"; shift ;;
+    --env)         EXTRA_ENV+=("$2"); shift ;;
     --wait)        WAIT="$2"; shift ;;
     --text-only)   MULTIMODAL=0 ;;
     --no-metrics)  METRICS=0 ;;
@@ -159,6 +187,11 @@ esac
 case "$SPECULATIVE" in
   none|mtp|dflash2) ;;
   *) die "--speculative must be none|mtp|dflash2 (got '$SPECULATIVE')" ;;
+esac
+
+case "$MTP_STEPS" in
+  1|2|3) ;;
+  *) die "--mtp-steps must be 1|2|3 (got '$MTP_STEPS')" ;;
 esac
 
 # DFlash2 guard: the hidden-state capture taps are not in the published image.
@@ -236,9 +269,14 @@ build_run_args() {
   RUN_ARGS=(run -d --name "$NAME" --restart unless-stopped
     --gpus all --network host --ipc host --shm-size 16g
     --ulimit memlock=-1 --ulimit stack=67108864
+    --oom-score-adj "$OOM_SCORE_ADJ"
     -e MAX_JOBS=4
     -e HF_HUB_DISABLE_XET=1
     -v "$CACHE:/root/.cache")
+  if (( ${#EXTRA_ENV[@]} )); then
+    local kv
+    for kv in "${EXTRA_ENV[@]}"; do RUN_ARGS+=(-e "$kv"); done
+  fi
 }
 
 build_server_args() {
@@ -258,6 +296,7 @@ build_server_args() {
     --context-length "$CTX"
     --mem-fraction-static "$MEMFRAC"
     --max-running-requests "$MAX_RUNNING")
+  [[ -n "$MAX_TOTAL_TOKENS" ]] && SRV_ARGS+=(--max-total-tokens "$MAX_TOTAL_TOKENS")
 
   case "$CHECKPOINT" in
     bf16)  SRV_ARGS+=(--ple-offload-backend file) ;;
@@ -274,9 +313,9 @@ build_server_args() {
 
   if [[ "$SPECULATIVE" == "mtp" ]]; then
     SRV_ARGS+=(--speculative-algorithm NEXTN
-               --speculative-num-steps 3
+               --speculative-num-steps "$MTP_STEPS"
                --speculative-eagle-topk 1
-               --speculative-num-draft-tokens 4)
+               --speculative-num-draft-tokens $((MTP_STEPS + 1)))
   elif [[ "$SPECULATIVE" == "dflash2" ]]; then
     SRV_ARGS+=(--speculative-algorithm DFLASH
                --speculative-draft-model-path RadixArk/Qwen4-35B-A3B-Dflash2

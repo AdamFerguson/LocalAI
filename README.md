@@ -93,17 +93,25 @@ Spark cells.
 ./recipes/deploy-qwen4.sh up --speculative none  # no speculative decoding
 ./recipes/deploy-qwen4.sh up --speculative dflash2 --image <custom-build> --ack-dflash2-taps
                                                 # DFlash2 — opt-in, requires custom SGLang build
+./recipes/deploy-qwen4.sh up --ctx 1048576     # full 1M window (opt-in; OOMs under concurrency)
+./recipes/deploy-qwen4.sh up --mtp-steps 2     # MTP-2 (NEXTN 2/1/3) under heavy concurrency
+./recipes/deploy-qwen4.sh up --env SGLANG_FOO=1  # extra container env (repeatable)
 ./recipes/deploy-qwen4.sh up --dry-run
 ```
 
-The default emits the vendor DGX Spark `nvfp4 × mtp` cell verbatim (RadixArk
-repo, `--no-ple-offload-embedding`, mem-fraction 0.75, NEXTN 3/1/4, FP8 QSA
-indexer, FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus
-`--context-length 1048576` and `--max-running-requests 16` — the vendor cells
-leave both unset; the recipe pins the latter (SGLang resets it to 48 when MTP
-is on and the flag is omitted) and passes the full 1M native context length.
-The engine prints the actual KV pool at startup and warns if the requested
-context exceeds it — see Max concurrency below.
+The default emits the vendor DGX Spark `nvfp4 × mtp` cell (RadixArk repo,
+`--no-ple-offload-embedding`, mem-fraction 0.75, NEXTN 3/1/4, FP8 QSA indexer,
+FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus four stability pins
+the vendor cells leave unset: `--context-length 262144` (agent cap — the full
+1M window OOMs a single Spark under concurrent long sessions),
+`--max-total-tokens 524288` (fixed KV pool — `mem-fraction-static` is a
+fraction of memory *free at startup*, so the auto-sized pool swings wildly
+with box state), `--max-running-requests 16` (SGLang resets it to 48 when MTP
+is on and the flag is omitted), and `--oom-score-adj -900` (host OOM killer
+targets other containers first). `--ctx 1048576` opts back into the full
+native window on a quiet box; `--max-total-tokens ""` restores free-memory
+sizing. The engine prints the actual KV pool at startup and warns if the
+requested context exceeds it — see Max concurrency below.
 
 **Research verdicts** (SGLang cookbook, DGX Spark, 35B-A3B cells — all marked
 verified by the vendor, none re-measured in this repo):
@@ -119,7 +127,13 @@ verified by the vendor, none re-measured in this repo):
   + mem-fraction 0.70 — is the highest-fidelity official checkpoint, but the
   PLE table streams from local NVMe and the least headroom. **None are
   re-measured here.**
-- **Speculative decoding: MTP (NEXTN 3/1/4) by default.** DFlash2 (opt-in via
+- **Speculative decoding: MTP (NEXTN 3/1/4) by default; `--mtp-steps 1|2|3`
+  tunes it.** Community measurements under load: MTP-2 beat MTP-3 by +15–25%
+  on FP8+DFlash2 (rnijhara/qwen4-35b-a3b-dgx-spark), and MTP-1 was the best
+  multi-user config on vLLM (NVIDIA forums, MhaWay) — speculative acceptance
+  drops as batch size grows (~74% single-user → ~68% at 10 concurrent).
+  Neither was measured on this NVFP4+MTP stack, so the cookbook default stays;
+  under heavy agent concurrency try `--mtp-steps 2`, then `1`. DFlash2 (opt-in via
   `--speculative dflash2`) is fastest on paper (acceptance length ~4.35 pooled,
   thinking-on, T=1.0, on **GB300**) but has three honest caveats:
   (1) it needs an SGLang build that captures the Qwen4 DFlash taps
@@ -134,35 +148,56 @@ verified by the vendor, none re-measured in this repo):
   defaults, and you should gate on a deterministic completion first.
 - **Cache settings: radix cache ON (default).** The vendor DGX Spark cells do
   not set `--max-total-tokens` and only tight 32 GB/16 GB cells disable radix
-  cache or cap context. `--context-length` defaults to the full native
-  1,048,576. The engine reports its actual KV pool at startup — with 0.75
-  mem-fraction on a 128 GB Spark (engine budget ~96 GiB, ~25 GB uncommitted)
-  a single full-context session fits comfortably, but the pool cannot
-  serve a lot of 1M requests at once (see Max concurrency); check the pool
-  line and adjust `--memfrac`/`--context-length` if you need more.
+  cache or cap context. This recipe pins `--max-total-tokens 524288` and
+  caps `--context-length` at 262144 by default (measured on a single Spark:
+  512K-token inputs dropped free memory to ~5.9 GiB and 1M was not reachable —
+  dev.classmethod). The engine reports its actual KV pool at startup; check
+  that line before trusting concurrent sessions, and adjust
+  `--memfrac`/`--ctx`/`--max-total-tokens` if you need more.
 - **`--max-running-requests`: explicit 16 (default).** SGLang resets it to 48
   when MTP is on and the flag is omitted. Drop toward 4 on tight boxes (the
-  32 GB RTX 5090 MTP cell uses 4). With the full 1M context default,
-  **16 slots reflect only the slot cap, not a 16-session allowance** — see
-  below.
+  32 GB RTX 5090 MTP cell uses 4). **16 slots reflect only the slot cap, not
+  a 16-session allowance** — the KV pool is the real limit; see below.
 
-**Max concurrency at full 1M context.** A complete 1M-context session is the
-worst case; the engine's actual KV pool (printed as `max_total_num_tokens`
-after startup) is the binding constraint. On one 128 GiB Spark with NVFP4
-weights (~44 GiB) and mem-fraction 0.75 (engine budget ~96 GiB,
-~50 GiB for KV), a 1M session needs a modest fraction of the pool —
-realistic full-context concurrency is **2–4 sessions**, not 16. The slot cap is about
-how many requests get admitted, not how many can fit: 16 slots of *short*
-requests (8–32K context) will fit comfortably, but 16 concurrent *full-window*
-requests will be rejected (or queue) the moment the pool is exhausted. Raise
-`--memfrac` (up to 0.85 — measured ~3.6 GB free under load, which is *not*
-comfortable — or back down to 0.65 if memory pressure is an issue) if you need
-more concurrent long sessions.
+**Max concurrency.** The KV pool (printed as `max_total_num_tokens` after
+startup) is the binding constraint — the slot cap only decides admission.
+With the defaults (pool pinned 524288, ctx 262144) the math is clean: **~2
+full-length agent sessions fit, and 16 slots of short requests (8–32K) fit
+comfortably.** Long sessions beyond the pool get rejected or queue; that is
+the pool doing its job, not a bug. For more concurrent long sessions raise
+`--memfrac` (0.85 measured ~3.6 GB free under load on luna — *not*
+comfortable — 0.65 is the conservative floor) or raise
+`--max-total-tokens` past 524288 while keeping `--ctx` sane. A single
+`--ctx 1048576` session is a quiet-box experiment: measured OOM territory
+under any real concurrency on one Spark.
 
 **Guardrails:** mem-fraction leaves ≥12 GiB of unified memory to the OS and ambient
 services or the script refuses to start. Change one knob per restart; unified
 memory is shared with the OS. First start downloads ~44 GiB (NVFP4) and compiles
 kernels — allow 20–40 minutes cold.
+
+**Surviving an OOM.** The container runs `--oom-score-adj -900` so the host
+OOM killer takes other containers first and sglang dies *last* (the kill-order
+pattern from soern/llm_deploy: GPU allocations don't count toward oom_score
+on unified memory, so the adj sets the order). For full self-healing on the
+host: `earlyoom` (SIGTERM victims before the kernel panic-zones) plus a
+systemd watchdog that every 30 s checks `/health`, restarts after
+crash/OOM/reboot once memory is free, and restarts a hung server (health
+failing 10× in a row **and** no batch log line for 5 min). soern's
+`watchdog.sh` + `sglang-watchdog.service` is a working reference. Note a plain
+`docker stop` looks like a crash to such a watchdog — use `./deploy-qwen4.sh
+down` (it removes the container) when stopping on purpose.
+
+**Experiment hooks.** `--env KEY=VAL` (repeatable) passes extra env into the
+container — the community's optimized DFlash2 stack (rnijhara: NVFP4 draft
+quantization, FA4 draft-KV ring shrinking draft KV 1.52 GB → 0.22 GB, GB10
+Triton MoE configs) runs through `SGLANG_QWEN4_NVFP4_DRAFT=1`,
+`SGLANG_ENABLE_DFLASH_DRAFT_KV_RING=1`,
+`--speculative-draft-attention-backend fa4`, and `SGLANG_MOE_CONFIG_DIR`, but
+needs their patched SGLang build — pair with `--image` + `--ack-dflash2-taps`
+and the DFlash2 refusal guard. Host-level, no patch needed: pin SGLang host
+threads to the fast Cortex-X925 cores (`cpuset: 5-9,15-19` in the compose/run
+args; the A725 cores are ~2.8 GHz vs 3.9 GHz).
 
 **Headroom on a Spark.** The vendor cell leaves ~45 GiB to the OS. Raising
 mem-fraction grows the KV pool fastest toward the OS floor — 0.75 is the
