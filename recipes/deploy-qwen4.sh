@@ -45,15 +45,21 @@
 #   working range on a single Spark (512K inputs left ~5.9 GiB free; 1M is not
 #   reachable / OOMs under concurrency — dev.classmethod DGX Spark notes).
 #   Pass --ctx 1048576 to opt into the full native window on a quiet box.
-#   Note: with --max-total-tokens pinned at 524288, the pool holds exactly ONE
-#   max-length 512K session; typical agent sessions use far less so several
-#   still fit, but two max-length sessions will not. The engine prints
-#   max_total_num_tokens at startup and warns if the context exceeds the pool.
-#   --max-total-tokens defaults to 524,288 so the KV pool is a FIXED absolute
+#   --max-total-tokens defaults to 1,048,576 so the KV pool is a FIXED absolute
 #   size regardless of box state: mem-fraction-static is a fraction of memory
 #   free at STARTUP, so the auto-sized pool swings wildly (measured 895k tokens
-#   on an empty box vs ~263k with another model loaded). Pass
-#   --max-total-tokens "" to restore free-memory sizing.
+#   on an empty box vs ~263k with another model loaded). The pin is a CEILING —
+#   the real cap is the mem-fraction budget; the engine reports the true pool
+#   as max_total_num_tokens at startup. With the pool at 1,048,576 and --ctx
+#   524288, ~2 max-length 512K sessions fit; typical agent sessions use far
+#   less, so more do. Pass --max-total-tokens "" to restore free-memory sizing.
+#   KV dtype: this recipe does NOT set --kv-cache-dtype (cookbook behavior);
+#   rnijhara's production recipe deliberately runs lossless BF16 KV ("no reason
+#   to quantize"). Do NOT set --kv-cache-dtype nvfp4 on this model: an open
+#   sglang bug crashes Qwen4-35B-A3B during decode CUDA-graph capture, and where
+#   NVFP4 KV does run it costs ~29% decode and is not bit-reproducible on SM121.
+#   The "native NVFP4" is the WEIGHTS (routed experts), not the KV cache. To get
+#   a genuinely bigger pool, raise --memfrac (the budget is the real ceiling).
 #   --max-running-requests: SGLang resets it to 48 when MTP is on and the flag
 #   is unset (vendor warning) — always passed explicitly (default 16).
 #   --oom-score-adj defaults to -900 so the host OOM killer targets other
@@ -120,7 +126,7 @@ MAX_RUNNING="${MAX_RUNNING:-16}"
 WAIT="${WAIT:-1800}"
 METRICS="${METRICS:-1}"
 MULTIMODAL="${MULTIMODAL:-1}"
-MAX_TOTAL_TOKENS="${MAX_TOTAL_TOKENS-524288}"   # explicit empty disables the pin
+MAX_TOTAL_TOKENS="${MAX_TOTAL_TOKENS-1048576}"   # explicit empty disables the pin
 OOM_SCORE_ADJ="${OOM_SCORE_ADJ:--900}"
 MTP_STEPS="${MTP_STEPS:-3}"
 EXTRA_ENV=()

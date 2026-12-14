@@ -105,14 +105,15 @@ FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus four stability pins
 the vendor cells leave unset: `--context-length 524288` (512K — the top of
 the measured working range on one Spark; the full 1M window OOMs under
 concurrent long sessions),
-`--max-total-tokens 524288` (fixed KV pool — `mem-fraction-static` is a
-fraction of memory *free at startup*, so the auto-sized pool swings wildly
-with box state), `--max-running-requests 16` (SGLang resets it to 48 when MTP
-is on and the flag is omitted), and `--oom-score-adj -900` (host OOM killer
-targets other containers first). `--ctx 1048576` opts back into the full
-native window on a quiet box; `--max-total-tokens ""` restores free-memory
-sizing. The engine prints the actual KV pool at startup and warns if the
-requested context exceeds it — see Max concurrency below.
+`--max-total-tokens 1048576` (fixed KV pool — a ceiling; the real cap is the
+mem-fraction budget, since `mem-fraction-static` is a fraction of memory *free
+at startup* and the auto-sized pool swings wildly with box state),
+`--max-running-requests 16` (SGLang resets it to 48 when MTP is on and the
+flag is omitted), and `--oom-score-adj -900` (host OOM killer targets other
+containers first). `--ctx 1048576` opts back into the full native window on a
+quiet box; `--max-total-tokens ""` restores free-memory sizing. The engine
+prints the actual KV pool at startup and warns if the requested context
+exceeds it — see Max concurrency and the KV-dtype note below.
 
 **Research verdicts** (SGLang cookbook, DGX Spark, 35B-A3B cells — all marked
 verified by the vendor, none re-measured in this repo):
@@ -149,12 +150,19 @@ verified by the vendor, none re-measured in this repo):
   defaults, and you should gate on a deterministic completion first.
 - **Cache settings: radix cache ON (default).** The vendor DGX Spark cells do
   not set `--max-total-tokens` and only tight 32 GB/16 GB cells disable radix
-  cache or cap context. This recipe pins `--max-total-tokens 524288` and
-  defaults `--context-length` to 524288 (measured on a single Spark: 512K-token
-  inputs dropped free memory to ~5.9 GiB and 1M was not reachable —
-  dev.classmethod). The engine reports its actual KV pool at startup; check
-  that line before trusting concurrent sessions, and adjust
+  cache or cap context. This recipe pins `--max-total-tokens 1048576` (a
+  ceiling) and defaults `--context-length` to 524288 (measured on a single
+  Spark: 512K-token inputs dropped free memory to ~5.9 GiB and 1M was not
+  reachable — dev.classmethod). The engine reports its actual KV pool at
+  startup; check that line before trusting concurrent sessions, and adjust
   `--memfrac`/`--ctx`/`--max-total-tokens` if you need more.
+- **KV dtype: leave `--kv-cache-dtype` unset — do NOT use nvfp4 here.** The
+  recipe follows the cookbook and sets no KV dtype; rnijhara's production
+  recipe deliberately runs lossless BF16 KV ("no reason to quantize"). An open
+  sglang bug crashes Qwen4-35B-A3B under `--kv-cache-dtype nvfp4` during decode
+  CUDA-graph capture, and where NVFP4 KV runs it costs ~29% decode and is not
+  bit-reproducible on SM121. The model's "native NVFP4" is the routed-expert
+  WEIGHTS, not the KV cache. For a bigger pool raise `--memfrac`, not KV dtype.
 - **`--max-running-requests`: explicit 16 (default).** SGLang resets it to 48
   when MTP is on and the flag is omitted. Drop toward 4 on tight boxes (the
   32 GB RTX 5090 MTP cell uses 4). **16 slots reflect only the slot cap, not
@@ -162,17 +170,17 @@ verified by the vendor, none re-measured in this repo):
 
 **Max concurrency.** The KV pool (printed as `max_total_num_tokens` after
 startup) is the binding constraint — the slot cap only decides admission.
-With the defaults (pool pinned 524288, ctx 524288) the pool holds exactly
-**one max-length 512K session**; typical agent sessions use far less, so
-several still fit, and 16 slots of short requests (8–32K) fit comfortably.
-Two max-length sessions will not both fit — raise `--max-total-tokens` if you
-need that. Sessions beyond the pool get rejected or queue; that is the pool
-doing its job, not a bug. For more concurrent long sessions raise
-`--memfrac` (0.85 measured ~3.6 GB free under load on luna — *not*
-comfortable — 0.65 is the conservative floor) or raise
-`--max-total-tokens` past 524288 while keeping `--ctx` sane. A single
-`--ctx 1048576` session is a quiet-box experiment: measured OOM territory
-under any real concurrency on one Spark.
+With the defaults (pool pinned 1,048,576, ctx 524288) the pool holds **~2
+max-length 512K sessions**; typical agent sessions use far less, so more fit,
+and 16 slots of short requests (8–32K) fit comfortably. The pin is a ceiling —
+the real cap is the mem-fraction budget, so trust the engine's reported
+`max_total_num_tokens` over the pin. Sessions beyond the pool get rejected or
+queue; that is the pool doing its job, not a bug. For a genuinely bigger pool
+raise `--memfrac` (the budget is the ceiling: 0.85 measured ~3.6 GB free under
+load on luna — *not* comfortable; 0.65 is the conservative floor) — not the KV
+dtype (see above; nvfp4 KV crashes this model). A single `--ctx 1048576`
+session is a quiet-box experiment: measured OOM territory under any real
+concurrency on one Spark.
 
 **Guardrails:** mem-fraction leaves ≥12 GiB of unified memory to the OS and ambient
 services or the script refuses to start. Change one knob per restart; unified
