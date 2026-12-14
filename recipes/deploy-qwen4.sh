@@ -18,10 +18,13 @@
 # (vendor DGX Spark cell, smallest footprint — see the research table below).
 #   nvfp4 (default) RadixArk/Qwen4-35B-A3B-NVFP4 (third-party) ~44 GiB incl.
 #                  ~19 GiB PLE table. --no-ple-offload-embedding (PLE in GPU) +
-#                  mem-fraction 0.75 (~96 GiB engine budget; ~25 GB uncommitted
-#                  on a 128 GB box in practice — measured free memory at 0.85 was
-#                  only ~3.6 GB under load, so 0.75 is the safe default; the
-#                  vendor cell is 0.65). Third-party checkpoint — unverified.
+#                  mem-fraction 0.85 (~105 GiB engine budget; ~18 GB left for
+#                  the OS on a 128 GB box) — tuned for a DEDICATED Spark running
+#                  only this model (how sol runs it). The vendor cell is 0.65;
+#                  0.75 is the safer shared-box default. On a box with other
+#                  load, 0.85 measured only ~3.6 GB free under load (luna) —
+#                  drop to 0.75 or lower there; the 12 GiB guard is the floor.
+#                  Third-party checkpoint — unverified.
 #   fp8            Qwen/Qwen4-35B-A3B-FP8  ~56 GiB incl. ~19 GiB PLE table. PLE
 #                  stays in unified memory; mem-fraction 0.60 (None/MTP) / 0.65
 #                  (DFlash2). Official checkpoint, verified cell, no NVMe
@@ -45,13 +48,13 @@
 #   working range on a single Spark (512K inputs left ~5.9 GiB free; 1M is not
 #   reachable / OOMs under concurrency — dev.classmethod DGX Spark notes).
 #   Pass --ctx 1048576 to opt into the full native window on a quiet box.
-#   --max-total-tokens defaults to 1,048,576 so the KV pool is a FIXED absolute
+#   --max-total-tokens defaults to 2,097,152 so the KV pool is a FIXED absolute
 #   size regardless of box state: mem-fraction-static is a fraction of memory
 #   free at STARTUP, so the auto-sized pool swings wildly (measured 895k tokens
 #   on an empty box vs ~263k with another model loaded). The pin is a CEILING —
 #   the real cap is the mem-fraction budget; the engine reports the true pool
-#   as max_total_num_tokens at startup. With the pool at 1,048,576 and --ctx
-#   524288, ~2 max-length 512K sessions fit; typical agent sessions use far
+#   as max_total_num_tokens at startup. With the pool at 2,097,152 and --ctx
+#   524288, ~4 max-length 512K sessions fit; typical agent sessions use far
 #   less, so more do. Pass --max-total-tokens "" to restore free-memory sizing.
 #   KV dtype: this recipe does NOT set --kv-cache-dtype (cookbook behavior);
 #   rnijhara's production recipe deliberately runs lossless BF16 KV ("no reason
@@ -83,8 +86,8 @@
 # chat_template_kwargs.reasoning_effort per request ("xhigh"/"high"/"low"/"off").
 #
 # Memory: weights alone are ~44 GiB (NVFP4) against a 128 GB unified box;
-# the engine budget at 0.75 (~96 GiB) leaves ~25 GB uncommitted for OS,
-# ambient services, and on-demand engine growth (KV pool, graphs).
+# the engine budget at 0.85 (~105 GiB) leaves ~18 GB for OS, ambient services,
+# and on-demand engine growth (KV pool, graphs) — sized for a dedicated Spark.
 # Change ONE knob per restart and re-check `free -g` — unified memory is
 # shared with the OS, and stacking knobs is the documented path to an OOM kill.
 #
@@ -126,7 +129,7 @@ MAX_RUNNING="${MAX_RUNNING:-16}"
 WAIT="${WAIT:-1800}"
 METRICS="${METRICS:-1}"
 MULTIMODAL="${MULTIMODAL:-1}"
-MAX_TOTAL_TOKENS="${MAX_TOTAL_TOKENS-1048576}"   # explicit empty disables the pin
+MAX_TOTAL_TOKENS="${MAX_TOTAL_TOKENS-2097152}"   # explicit empty disables the pin
 OOM_SCORE_ADJ="${OOM_SCORE_ADJ:--900}"
 MTP_STEPS="${MTP_STEPS:-3}"
 EXTRA_ENV=()
@@ -176,7 +179,7 @@ checkpoint_default_memfrac() {
   case "$CHECKPOINT" in
     fp8)   [[ "$SPECULATIVE" == "dflash2" ]] && printf '%s' "0.65" || printf '%s' "0.60" ;;
     bf16)  printf '%s' "0.70" ;;
-    nvfp4) printf '%s' "0.75" ;;
+    nvfp4) printf '%s' "0.85" ;;
   esac
 }
 checkpoint_default_model() {

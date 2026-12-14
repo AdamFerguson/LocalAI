@@ -100,12 +100,12 @@ Spark cells.
 ```
 
 The default emits the vendor DGX Spark `nvfp4 × mtp` cell (RadixArk repo,
-`--no-ple-offload-embedding`, mem-fraction 0.75, NEXTN 3/1/4, FP8 QSA indexer,
+`--no-ple-offload-embedding`, mem-fraction 0.85, NEXTN 3/1/4, FP8 QSA indexer,
 FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus four stability pins
 the vendor cells leave unset: `--context-length 524288` (512K — the top of
 the measured working range on one Spark; the full 1M window OOMs under
 concurrent long sessions),
-`--max-total-tokens 1048576` (fixed KV pool — a ceiling; the real cap is the
+`--max-total-tokens 2097152` (fixed KV pool — a ceiling; the real cap is the
 mem-fraction budget, since `mem-fraction-static` is a fraction of memory *free
 at startup* and the auto-sized pool swings wildly with box state),
 `--max-running-requests 16` (SGLang resets it to 48 when MTP is on and the
@@ -120,7 +120,7 @@ verified by the vendor, none re-measured in this repo):
 
 - **Quantization: NVFP4 at default, FP8/BF16 as alternatives.** NVFP4
   (`RadixArk/Qwen4-35B-A3B-NVFP4`, ~44 GiB, incl. ~19 GiB PLE) —
-  `--no-ple-offload-embedding` + mem-fraction 0.75 (~25 GB uncommitted in practice — measured ~3.6 GB free at 0.85 under load; the vendor cell is more conservative at 0.65) — is the smallest footprint
+  `--no-ple-offload-embedding` + mem-fraction 0.85 (~18 GB left on a dedicated 128 GB box; the vendor cell is 0.65 and 0.75 is the safer shared-box default — 0.85 measured ~3.6 GB free under load on luna) — is the smallest footprint
   (most KV headroom) but is a third-party checkpoint; quality is unverified.
   FP8 (`Qwen/Qwen4-35B-A3B-FP8`, ~56 GiB, incl. ~19 GiB PLE) — PLE in unified
   memory + mem-fraction 0.60 — is the official checkpoint (verified cell),
@@ -150,7 +150,7 @@ verified by the vendor, none re-measured in this repo):
   defaults, and you should gate on a deterministic completion first.
 - **Cache settings: radix cache ON (default).** The vendor DGX Spark cells do
   not set `--max-total-tokens` and only tight 32 GB/16 GB cells disable radix
-  cache or cap context. This recipe pins `--max-total-tokens 1048576` (a
+  cache or cap context. This recipe pins `--max-total-tokens 2097152` (a
   ceiling) and defaults `--context-length` to 524288 (measured on a single
   Spark: 512K-token inputs dropped free memory to ~5.9 GiB and 1M was not
   reachable — dev.classmethod). The engine reports its actual KV pool at
@@ -170,17 +170,17 @@ verified by the vendor, none re-measured in this repo):
 
 **Max concurrency.** The KV pool (printed as `max_total_num_tokens` after
 startup) is the binding constraint — the slot cap only decides admission.
-With the defaults (pool pinned 1,048,576, ctx 524288) the pool holds **~2
+With the defaults (pool pinned 2,097,152, ctx 524288) the pool holds **~4
 max-length 512K sessions**; typical agent sessions use far less, so more fit,
 and 16 slots of short requests (8–32K) fit comfortably. The pin is a ceiling —
 the real cap is the mem-fraction budget, so trust the engine's reported
 `max_total_num_tokens` over the pin. Sessions beyond the pool get rejected or
-queue; that is the pool doing its job, not a bug. For a genuinely bigger pool
-raise `--memfrac` (the budget is the ceiling: 0.85 measured ~3.6 GB free under
-load on luna — *not* comfortable; 0.65 is the conservative floor) — not the KV
-dtype (see above; nvfp4 KV crashes this model). A single `--ctx 1048576`
-session is a quiet-box experiment: measured OOM territory under any real
-concurrency on one Spark.
+queue; that is the pool doing its job, not a bug. The default mem-fraction 0.85
+is sized for a DEDICATED Spark (sol); on a box carrying other load it measured
+only ~3.6 GB free under load (luna), so drop to 0.75 or lower there — the 12
+GiB-headroom guard is the floor, not a comfort guarantee. Not the KV dtype for
+a bigger pool (nvfp4 KV crashes this model). A single `--ctx 1048576` session
+is a quiet-box experiment: measured OOM territory under real concurrency.
 
 **Guardrails:** mem-fraction leaves ≥12 GiB of unified memory to the OS and ambient
 services or the script refuses to start. Change one knob per restart; unified
@@ -211,11 +211,12 @@ threads to the fast Cortex-X925 cores (`cpuset: 5-9,15-19` in the compose/run
 args; the A725 cores are ~2.8 GHz vs 3.9 GHz).
 
 **Headroom on a Spark.** The vendor cell leaves ~45 GiB to the OS. Raising
-mem-fraction grows the KV pool fastest toward the OS floor — 0.75 is the
-default (~25 GB uncommitted in practice); 0.85 was measured on luna and shows
-only ~3.6 GB free under load (Model 109.4 GB, System 9.9 GB), so it is
-deliberately *not* the default. Raising above 0.75 is a per-box choice: the
-script refuses anything below 12 GiB headroom, and the guard is optimistic —
+mem-fraction grows the KV pool fastest toward the OS floor — the default here
+is 0.85 (~18 GB left on a 128 GB box), tuned for a DEDICATED Spark running only
+this model (how sol runs it). That is aggressive: on a box carrying other load,
+0.85 measured only ~3.6 GB free under load (luna, Model 109.4 GB / System
+9.9 GB), so drop to 0.75 (~25 GB uncommitted) or the vendor 0.65 there. The
+script refuses anything below 12 GiB headroom, but the guard is optimistic —
 check `free -g` under load, not just the formula. The
 `--max-running-requests 16` slot count is intentionally unchanged — raise
 mem-fraction only to give the pool more room, not to buy more concurrent
