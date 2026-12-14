@@ -49,7 +49,7 @@ check_absent() {
   pass "$name"
 }
 
-check_dry_run "default dry-run (NVFP4+MTP; 0.85 dedicated, ctx 524288 = 512K, pool pinned 2097152)" \
+check_dry_run "default dry-run (NVFP4+MTP; 0.85, ctx 512K, pool 2M, fp8 KV)" \
   "--name qwen4" "lmsysorg/sglang:qwen4" "RadixArk/Qwen4-35B-A3B-NVFP4" \
   "--mem-fraction-static 0.85" "--no-ple-offload-embedding" \
   "--trust-remote-code" "--tp 1" \
@@ -59,7 +59,7 @@ check_dry_run "default dry-run (NVFP4+MTP; 0.85 dedicated, ctx 524288 = 512K, po
   "--speculative-algorithm NEXTN" "--speculative-num-steps 3" \
   "--speculative-eagle-topk 1" "--speculative-num-draft-tokens 4" \
   "--context-length 524288" "--max-running-requests 16" \
-  "--max-total-tokens 2097152" "--oom-score-adj -900" \
+  "--max-total-tokens 2097152" "--oom-score-adj -900" "--kv-cache-dtype fp8_e4m3" \
   "--enable-multimodal" \
   -- "$ROOT/$RECIPE" up --dry-run
 
@@ -135,6 +135,15 @@ refuse "bad speculative refused" "--speculative must be" \
 
 refuse "bad mtp-steps refused" "--mtp-steps must be" \
   "$ROOT/$RECIPE" up --mtp-steps 9 --dry-run
+
+refuse "nvfp4 KV refused (crashes this model)" "crashes Qwen4-35B-A3B" \
+  "$ROOT/$RECIPE" up --kv-dtype nvfp4 --dry-run
+
+check_dry_run "--kv-dtype bf16 override (lossless fallback)" "--kv-cache-dtype bf16" \
+  -- "$ROOT/$RECIPE" up --kv-dtype bf16 --dry-run
+
+check_dry_run "--kv-dtype auto override" "--kv-cache-dtype auto" \
+  -- "$ROOT/$RECIPE" up --kv-dtype auto --dry-run
 
 check_dry_run "DFlash2 with custom image + ack prints the DFLASH command" \
   "--speculative-algorithm DFLASH" "RadixArk/Qwen4-35B-A3B-Dflash2" \

@@ -101,6 +101,7 @@ Spark cells.
 
 The default emits the vendor DGX Spark `nvfp4 × mtp` cell (RadixArk repo,
 `--no-ple-offload-embedding`, mem-fraction 0.85, NEXTN 3/1/4, FP8 QSA indexer,
+FP8 KV cache (`--kv-dtype fp8_e4m3`, experimental — see KV dtype below),
 FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus four stability pins
 the vendor cells leave unset: `--context-length 524288` (512K — the top of
 the measured working range on one Spark; the full 1M window OOMs under
@@ -156,13 +157,18 @@ verified by the vendor, none re-measured in this repo):
   reachable — dev.classmethod). The engine reports its actual KV pool at
   startup; check that line before trusting concurrent sessions, and adjust
   `--memfrac`/`--ctx`/`--max-total-tokens` if you need more.
-- **KV dtype: leave `--kv-cache-dtype` unset — do NOT use nvfp4 here.** The
-  recipe follows the cookbook and sets no KV dtype; rnijhara's production
-  recipe deliberately runs lossless BF16 KV ("no reason to quantize"). An open
-  sglang bug crashes Qwen4-35B-A3B under `--kv-cache-dtype nvfp4` during decode
-  CUDA-graph capture, and where NVFP4 KV runs it costs ~29% decode and is not
-  bit-reproducible on SM121. The model's "native NVFP4" is the routed-expert
-  WEIGHTS, not the KV cache. For a bigger pool raise `--memfrac`, not KV dtype.
+- **KV dtype: `--kv-dtype fp8_e4m3` by default (FP8 KV) — experimental on GB10.**
+  QSA KV is the per-token memory cost, so FP8 packs ~2× the tokens per GB vs
+  BF16 — the cheapest route to a bigger pool. Two honest caveats: (1) the
+  RadixArk NVFP4 checkpoint may already declare `kv_cache_quant_algo: FP8`, in
+  which case `auto` was already FP8 and pinning `fp8_e4m3` is a no-op — compare
+  the startup log's KV dtype + pool size before/after; (2) on SM121 the QSA
+  FP8-KV FlashInfer/trtllm decode route is excluded (sglang #36806), so it may
+  fall back to paged-attention — correct, but decode tok/s can drop. Fall back
+  with `--kv-dtype bf16` (lossless) or `auto`, and gate on `verify` after
+  switching. Do NOT use `nvfp4` for KV — the recipe refuses it: an open sglang
+  bug crashes Qwen4-35B-A3B under `--kv-cache-dtype nvfp4` during decode graph
+  capture. The model's "native NVFP4" is the routed-expert WEIGHTS, not KV.
 - **`--max-running-requests`: explicit 16 (default).** SGLang resets it to 48
   when MTP is on and the flag is omitted. Drop toward 4 on tight boxes (the
   32 GB RTX 5090 MTP cell uses 4). **16 slots reflect only the slot cap, not

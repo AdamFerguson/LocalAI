@@ -56,13 +56,19 @@
 #   as max_total_num_tokens at startup. With the pool at 2,097,152 and --ctx
 #   524288, ~4 max-length 512K sessions fit; typical agent sessions use far
 #   less, so more do. Pass --max-total-tokens "" to restore free-memory sizing.
-#   KV dtype: this recipe does NOT set --kv-cache-dtype (cookbook behavior);
-#   rnijhara's production recipe deliberately runs lossless BF16 KV ("no reason
-#   to quantize"). Do NOT set --kv-cache-dtype nvfp4 on this model: an open
-#   sglang bug crashes Qwen4-35B-A3B during decode CUDA-graph capture, and where
-#   NVFP4 KV does run it costs ~29% decode and is not bit-reproducible on SM121.
-#   The "native NVFP4" is the WEIGHTS (routed experts), not the KV cache. To get
-#   a genuinely bigger pool, raise --memfrac (the budget is the real ceiling).
+#   KV dtype: --kv-dtype defaults to fp8_e4m3 (FP8 KV cache). QSA KV is the
+#   per-token memory cost, so FP8 packs ~2x the tokens per GB vs BF16 — the
+#   cheapest route to a bigger pool. TWO HONEST CAVEATS: (1) the RadixArk NVFP4
+#   checkpoint may already declare kv_cache_quant_algo=FP8, in which case
+#   --kv-cache-dtype auto was ALREADY fp8 and pinning fp8_e4m3 is a no-op —
+#   compare the startup log's KV dtype + pool size before/after. (2) On SM121
+#   (GB10) the QSA FP8-KV FlashInfer/trtllm decode route is excluded (sglang
+#   #36806), so it may fall back to paged-attention — correct, but decode tok/s
+#   can drop. Do NOT use nvfp4 for KV (refused below): it crashes
+#   Qwen4-35B-A3B during decode graph capture (~29% slower where it runs, not
+#   bit-reproducible). Fallback: --kv-dtype bf16 (lossless) or auto. Gate on
+#   `./deploy-qwen4.sh verify` after switching. The "native NVFP4" is the
+#   WEIGHTS (routed experts), not the KV cache.
 #   --max-running-requests: SGLang resets it to 48 when MTP is on and the flag
 #   is unset (vendor warning) — always passed explicitly (default 16).
 #   --oom-score-adj defaults to -900 so the host OOM killer targets other
@@ -107,7 +113,7 @@
 #   ./deploy-qwen4.sh status | logs | verify | down | diag | pool
 #
 # Env overrides: NAME, SERVED_NAME, PORT, CTX, MEMFRAC, IMAGE, MODEL,
-# MAX_RUNNING, MAX_TOTAL_TOKENS, OOM_SCORE_ADJ, MTP_STEPS, SPECULATIVE,
+# MAX_RUNNING, MAX_TOTAL_TOKENS, OOM_SCORE_ADJ, MTP_STEPS, KV_DTYPE, SPECULATIVE,
 # CHECKPOINT, WAIT, METRICS, MULTIMODAL
 set -euo pipefail
 
@@ -132,6 +138,7 @@ MULTIMODAL="${MULTIMODAL:-1}"
 MAX_TOTAL_TOKENS="${MAX_TOTAL_TOKENS-2097152}"   # explicit empty disables the pin
 OOM_SCORE_ADJ="${OOM_SCORE_ADJ:--900}"
 MTP_STEPS="${MTP_STEPS:-3}"
+KV_DTYPE="${KV_DTYPE:-fp8_e4m3}"   # FP8 KV; bf16/auto are the fallbacks
 EXTRA_ENV=()
 DRY_RUN=0
 
@@ -163,6 +170,7 @@ while [[ $# -gt 0 ]]; do
     --max-total-tokens) MAX_TOTAL_TOKENS="$2"; shift ;;
     --oom-score-adj) OOM_SCORE_ADJ="$2"; shift ;;
     --mtp-steps)   MTP_STEPS="$2"; shift ;;
+    --kv-dtype)    KV_DTYPE="$2"; shift ;;
     --env)         EXTRA_ENV+=("$2"); shift ;;
     --wait)        WAIT="$2"; shift ;;
     --text-only)   MULTIMODAL=0 ;;
@@ -203,6 +211,11 @@ esac
 case "$MTP_STEPS" in
   1|2|3) ;;
   *) die "--mtp-steps must be 1|2|3 (got '$MTP_STEPS')" ;;
+esac
+
+# nvfp4 KV crashes this model during decode CUDA-graph capture (open sglang bug).
+case "$KV_DTYPE" in
+  nvfp4) die "--kv-dtype nvfp4 crashes Qwen4-35B-A3B during decode CUDA-graph capture — use fp8_e4m3 (default), bf16, or auto" ;;
 esac
 
 # DFlash2 guard: the hidden-state capture taps are not in the published image.
@@ -308,6 +321,7 @@ build_server_args() {
     --mem-fraction-static "$MEMFRAC"
     --max-running-requests "$MAX_RUNNING")
   [[ -n "$MAX_TOTAL_TOKENS" ]] && SRV_ARGS+=(--max-total-tokens "$MAX_TOTAL_TOKENS")
+  [[ -n "$KV_DTYPE" ]] && SRV_ARGS+=(--kv-cache-dtype "$KV_DTYPE")
 
   case "$CHECKPOINT" in
     bf16)  SRV_ARGS+=(--ple-offload-backend file) ;;
