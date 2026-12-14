@@ -100,13 +100,13 @@ Spark cells.
 ```
 
 The default emits the vendor DGX Spark `nvfp4 × mtp` cell (RadixArk repo,
-`--no-ple-offload-embedding`, mem-fraction 0.85, NEXTN 3/1/4, FP8 QSA indexer,
-FP8 KV cache (`--kv-dtype fp8_e4m3`, experimental — see KV dtype below),
+`--no-ple-offload-embedding`, mem-fraction 0.75, NEXTN 3/1/4, FP8 QSA indexer,
+KV cache left to `auto` (`--kv-dtype fp8_e4m3` is an opt-in — see below),
 FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus four stability pins
 the vendor cells leave unset: `--context-length 524288` (512K — the top of
 the measured working range on one Spark; the full 1M window OOMs under
 concurrent long sessions),
-`--max-total-tokens 2097152` (fixed KV pool — a ceiling; the real cap is the
+`--max-total-tokens 1048576` (fixed KV pool — a ceiling; the real cap is the
 mem-fraction budget, since `mem-fraction-static` is a fraction of memory *free
 at startup* and the auto-sized pool swings wildly with box state),
 `--max-running-requests 16` (SGLang resets it to 48 when MTP is on and the
@@ -121,7 +121,7 @@ verified by the vendor, none re-measured in this repo):
 
 - **Quantization: NVFP4 at default, FP8/BF16 as alternatives.** NVFP4
   (`RadixArk/Qwen4-35B-A3B-NVFP4`, ~44 GiB, incl. ~19 GiB PLE) —
-  `--no-ple-offload-embedding` + mem-fraction 0.85 (~18 GB left on a dedicated 128 GB box; the vendor cell is 0.65 and 0.75 is the safer shared-box default — 0.85 measured ~3.6 GB free under load on luna) — is the smallest footprint
+  `--no-ple-offload-embedding` + mem-fraction 0.75 (~31 GB left on a 128 GB box; the proven safe default for several concurrent agents — 0.85 OOM'd under multi-agent load; the vendor cell is 0.65) — is the smallest footprint
   (most KV headroom) but is a third-party checkpoint; quality is unverified.
   FP8 (`Qwen/Qwen4-35B-A3B-FP8`, ~56 GiB, incl. ~19 GiB PLE) — PLE in unified
   memory + mem-fraction 0.60 — is the official checkpoint (verified cell),
@@ -151,24 +151,23 @@ verified by the vendor, none re-measured in this repo):
   defaults, and you should gate on a deterministic completion first.
 - **Cache settings: radix cache ON (default).** The vendor DGX Spark cells do
   not set `--max-total-tokens` and only tight 32 GB/16 GB cells disable radix
-  cache or cap context. This recipe pins `--max-total-tokens 2097152` (a
+  cache or cap context. This recipe pins `--max-total-tokens 1048576` (a
   ceiling) and defaults `--context-length` to 524288 (measured on a single
   Spark: 512K-token inputs dropped free memory to ~5.9 GiB and 1M was not
   reachable — dev.classmethod). The engine reports its actual KV pool at
   startup; check that line before trusting concurrent sessions, and adjust
   `--memfrac`/`--ctx`/`--max-total-tokens` if you need more.
-- **KV dtype: `--kv-dtype fp8_e4m3` by default (FP8 KV) — experimental on GB10.**
-  QSA KV is the per-token memory cost, so FP8 packs ~2× the tokens per GB vs
-  BF16 — the cheapest route to a bigger pool. Two honest caveats: (1) the
-  RadixArk NVFP4 checkpoint may already declare `kv_cache_quant_algo: FP8`, in
-  which case `auto` was already FP8 and pinning `fp8_e4m3` is a no-op — compare
-  the startup log's KV dtype + pool size before/after; (2) on SM121 the QSA
-  FP8-KV FlashInfer/trtllm decode route is excluded (sglang #36806), so it may
-  fall back to paged-attention — correct, but decode tok/s can drop. Fall back
-  with `--kv-dtype bf16` (lossless) or `auto`, and gate on `verify` after
-  switching. Do NOT use `nvfp4` for KV — the recipe refuses it: an open sglang
-  bug crashes Qwen4-35B-A3B under `--kv-cache-dtype nvfp4` during decode graph
-  capture. The model's "native NVFP4" is the routed-expert WEIGHTS, not KV.
+- **KV dtype: `--kv-dtype auto` by default (let SGLang/the checkpoint decide).**
+  The proven-safe baseline. FP8 KV (`--kv-dtype fp8_e4m3`) packs ~2× the tokens
+  per GB vs BF16 and is an opt-in for a bigger pool, but it OOM'd alongside the
+  aggressive mem-fraction/pin defaults and is unverified on GB10: the RadixArk
+  NVFP4 checkpoint may already declare `kv_cache_quant_algo: FP8` (so `auto`
+  could already be FP8 — a no-op), and SM121 excludes the QSA FP8-KV
+  FlashInfer/trtllm decode route (sglang #36806), so it may fall back to
+  paged-attention (correct, decode tok/s can drop). Gate any change on `verify`.
+  Do NOT use `nvfp4` for KV — the recipe refuses it: an open sglang bug crashes
+  Qwen4-35B-A3B under `--kv-cache-dtype nvfp4` during decode graph capture. The
+  model's "native NVFP4" is the routed-expert WEIGHTS, not KV.
 - **`--max-running-requests`: explicit 16 (default).** SGLang resets it to 48
   when MTP is on and the flag is omitted. Drop toward 4 on tight boxes (the
   32 GB RTX 5090 MTP cell uses 4). **16 slots reflect only the slot cap, not
@@ -176,17 +175,17 @@ verified by the vendor, none re-measured in this repo):
 
 **Max concurrency.** The KV pool (printed as `max_total_num_tokens` after
 startup) is the binding constraint — the slot cap only decides admission.
-With the defaults (pool pinned 2,097,152, ctx 524288) the pool holds **~4
+With the defaults (pool pinned 1,048,576, ctx 524288) the pool holds **~2
 max-length 512K sessions**; typical agent sessions use far less, so more fit,
 and 16 slots of short requests (8–32K) fit comfortably. The pin is a ceiling —
 the real cap is the mem-fraction budget, so trust the engine's reported
 `max_total_num_tokens` over the pin. Sessions beyond the pool get rejected or
-queue; that is the pool doing its job, not a bug. The default mem-fraction 0.85
-is sized for a DEDICATED Spark (sol); on a box carrying other load it measured
-only ~3.6 GB free under load (luna), so drop to 0.75 or lower there — the 12
-GiB-headroom guard is the floor, not a comfort guarantee. Not the KV dtype for
-a bigger pool (nvfp4 KV crashes this model). A single `--ctx 1048576` session
-is a quiet-box experiment: measured OOM territory under real concurrency.
+queue; that is the pool doing its job, not a bug. The default mem-fraction 0.75
+(~31 GB to the OS) is the proven safe point for several concurrent agents —
+0.85 OOM'd under multi-agent load (too thin an OS buffer), so don't raise it
+without re-measuring `free -g` under load. Not the KV dtype for a bigger pool
+(nvfp4 KV crashes this model). A single `--ctx 1048576` session is a quiet-box
+experiment: measured OOM territory under real concurrency.
 
 **Guardrails:** mem-fraction leaves ≥12 GiB of unified memory to the OS and ambient
 services or the script refuses to start. Change one knob per restart; unified
@@ -218,11 +217,11 @@ args; the A725 cores are ~2.8 GHz vs 3.9 GHz).
 
 **Headroom on a Spark.** The vendor cell leaves ~45 GiB to the OS. Raising
 mem-fraction grows the KV pool fastest toward the OS floor — the default here
-is 0.85 (~18 GB left on a 128 GB box), tuned for a DEDICATED Spark running only
-this model (how sol runs it). That is aggressive: on a box carrying other load,
-0.85 measured only ~3.6 GB free under load (luna, Model 109.4 GB / System
-9.9 GB), so drop to 0.75 (~25 GB uncommitted) or the vendor 0.65 there. The
-script refuses anything below 12 GiB headroom, but the guard is optimistic —
+is 0.75 (~31 GB left on a 128 GB box), the proven safe point for several
+concurrent agents. 0.85 (~18 GB left) was tried and OOM'd under multi-agent
+load (luna also measured ~3.6 GB free at 0.85), so it is deliberately *not*
+the default. The script refuses anything below 12 GiB headroom, but the guard
+is optimistic —
 check `free -g` under load, not just the formula. The
 `--max-running-requests 16` slot count is intentionally unchanged — raise
 mem-fraction only to give the pool more room, not to buy more concurrent

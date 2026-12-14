@@ -49,9 +49,9 @@ check_absent() {
   pass "$name"
 }
 
-check_dry_run "default dry-run (NVFP4+MTP; 0.85, ctx 512K, pool 2M, fp8 KV)" \
+check_dry_run "default dry-run (NVFP4+MTP; 0.75 safe, ctx 512K, pool 1M, KV auto)" \
   "--name qwen4" "lmsysorg/sglang:qwen4" "RadixArk/Qwen4-35B-A3B-NVFP4" \
-  "--mem-fraction-static 0.85" "--no-ple-offload-embedding" \
+  "--mem-fraction-static 0.75" "--no-ple-offload-embedding" \
   "--trust-remote-code" "--tp 1" \
   "--qsa-indexer-dtype fp8_e4m3" "--linear-attn-prefill-backend flashinfer" \
   "--linear-attn-decode-backend flashinfer" "--mamba-ssm-dtype bfloat16" \
@@ -59,7 +59,7 @@ check_dry_run "default dry-run (NVFP4+MTP; 0.85, ctx 512K, pool 2M, fp8 KV)" \
   "--speculative-algorithm NEXTN" "--speculative-num-steps 3" \
   "--speculative-eagle-topk 1" "--speculative-num-draft-tokens 4" \
   "--context-length 524288" "--max-running-requests 16" \
-  "--max-total-tokens 2097152" "--oom-score-adj -900" "--kv-cache-dtype fp8_e4m3" \
+  "--max-total-tokens 1048576" "--oom-score-adj -900" "--kv-cache-dtype auto" \
   "--enable-multimodal" \
   -- "$ROOT/$RECIPE" up --dry-run
 

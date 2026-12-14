@@ -18,13 +18,11 @@
 # (vendor DGX Spark cell, smallest footprint — see the research table below).
 #   nvfp4 (default) RadixArk/Qwen4-35B-A3B-NVFP4 (third-party) ~44 GiB incl.
 #                  ~19 GiB PLE table. --no-ple-offload-embedding (PLE in GPU) +
-#                  mem-fraction 0.85 (~105 GiB engine budget; ~18 GB left for
-#                  the OS on a 128 GB box) — tuned for a DEDICATED Spark running
-#                  only this model (how sol runs it). The vendor cell is 0.65;
-#                  0.75 is the safer shared-box default. On a box with other
-#                  load, 0.85 measured only ~3.6 GB free under load (luna) —
-#                  drop to 0.75 or lower there; the 12 GiB guard is the floor.
-#                  Third-party checkpoint — unverified.
+#                  mem-fraction 0.75 (~92 GiB engine budget; ~31 GB left for the
+#                  OS on a 128 GB box). 0.85 was tried and OOM'd under concurrent
+#                  multi-agent load — too thin an OS buffer; 0.75 is the proven
+#                  safe default for several agents (~32 GB free measured, no OOM).
+#                  The vendor cell is 0.65. Third-party checkpoint — unverified.
 #   fp8            Qwen/Qwen4-35B-A3B-FP8  ~56 GiB incl. ~19 GiB PLE table. PLE
 #                  stays in unified memory; mem-fraction 0.60 (None/MTP) / 0.65
 #                  (DFlash2). Official checkpoint, verified cell, no NVMe
@@ -48,27 +46,24 @@
 #   working range on a single Spark (512K inputs left ~5.9 GiB free; 1M is not
 #   reachable / OOMs under concurrency — dev.classmethod DGX Spark notes).
 #   Pass --ctx 1048576 to opt into the full native window on a quiet box.
-#   --max-total-tokens defaults to 2,097,152 so the KV pool is a FIXED absolute
+#   --max-total-tokens defaults to 1,048,576 so the KV pool is a FIXED absolute
 #   size regardless of box state: mem-fraction-static is a fraction of memory
 #   free at STARTUP, so the auto-sized pool swings wildly (measured 895k tokens
 #   on an empty box vs ~263k with another model loaded). The pin is a CEILING —
 #   the real cap is the mem-fraction budget; the engine reports the true pool
-#   as max_total_num_tokens at startup. With the pool at 2,097,152 and --ctx
-#   524288, ~4 max-length 512K sessions fit; typical agent sessions use far
+#   as max_total_num_tokens at startup. With the pool at 1,048,576 and --ctx
+#   524288, ~2 max-length 512K sessions fit; typical agent sessions use far
 #   less, so more do. Pass --max-total-tokens "" to restore free-memory sizing.
-#   KV dtype: --kv-dtype defaults to fp8_e4m3 (FP8 KV cache). QSA KV is the
-#   per-token memory cost, so FP8 packs ~2x the tokens per GB vs BF16 — the
-#   cheapest route to a bigger pool. TWO HONEST CAVEATS: (1) the RadixArk NVFP4
-#   checkpoint may already declare kv_cache_quant_algo=FP8, in which case
-#   --kv-cache-dtype auto was ALREADY fp8 and pinning fp8_e4m3 is a no-op —
-#   compare the startup log's KV dtype + pool size before/after. (2) On SM121
-#   (GB10) the QSA FP8-KV FlashInfer/trtllm decode route is excluded (sglang
-#   #36806), so it may fall back to paged-attention — correct, but decode tok/s
-#   can drop. Do NOT use nvfp4 for KV (refused below): it crashes
-#   Qwen4-35B-A3B during decode graph capture (~29% slower where it runs, not
-#   bit-reproducible). Fallback: --kv-dtype bf16 (lossless) or auto. Gate on
-#   `./deploy-qwen4.sh verify` after switching. The "native NVFP4" is the
-#   WEIGHTS (routed experts), not the KV cache.
+#   KV dtype: --kv-dtype defaults to auto (let SGLang/the checkpoint decide —
+#   the proven-safe baseline). FP8 KV (--kv-dtype fp8_e4m3) packs ~2x tokens per
+#   GB vs BF16 and is an OPT-IN for a bigger pool, but it OOM'd alongside the
+#   aggressive mem-frac/pin defaults and is unverified on GB10: the RadixArk
+#   NVFP4 checkpoint may already declare kv_cache_quant_algo=FP8 (so auto could
+#   already be fp8 — a no-op), and SM121 excludes the QSA FP8-KV FlashInfer/trtllm
+#   decode route (sglang #36806), so it may fall back to paged-attention (correct,
+#   decode tok/s can drop). Do NOT use nvfp4 for KV (refused below): it crashes
+#   Qwen4-35B-A3B during decode graph capture. Gate any --kv-dtype change on
+#   `./deploy-qwen4.sh verify`. The "native NVFP4" is the WEIGHTS, not the KV.
 #   --max-running-requests: SGLang resets it to 48 when MTP is on and the flag
 #   is unset (vendor warning) — always passed explicitly (default 16).
 #   --oom-score-adj defaults to -900 so the host OOM killer targets other
@@ -92,8 +87,8 @@
 # chat_template_kwargs.reasoning_effort per request ("xhigh"/"high"/"low"/"off").
 #
 # Memory: weights alone are ~44 GiB (NVFP4) against a 128 GB unified box;
-# the engine budget at 0.85 (~105 GiB) leaves ~18 GB for OS, ambient services,
-# and on-demand engine growth (KV pool, graphs) — sized for a dedicated Spark.
+# the engine budget at 0.75 (~92 GiB) leaves ~31 GB for OS, ambient services,
+# and on-demand engine growth (KV pool, graphs, concurrent-agent activations).
 # Change ONE knob per restart and re-check `free -g` — unified memory is
 # shared with the OS, and stacking knobs is the documented path to an OOM kill.
 #
@@ -135,10 +130,10 @@ MAX_RUNNING="${MAX_RUNNING:-16}"
 WAIT="${WAIT:-1800}"
 METRICS="${METRICS:-1}"
 MULTIMODAL="${MULTIMODAL:-1}"
-MAX_TOTAL_TOKENS="${MAX_TOTAL_TOKENS-2097152}"   # explicit empty disables the pin
+MAX_TOTAL_TOKENS="${MAX_TOTAL_TOKENS-1048576}"   # explicit empty disables the pin
 OOM_SCORE_ADJ="${OOM_SCORE_ADJ:--900}"
 MTP_STEPS="${MTP_STEPS:-3}"
-KV_DTYPE="${KV_DTYPE:-fp8_e4m3}"   # FP8 KV; bf16/auto are the fallbacks
+KV_DTYPE="${KV_DTYPE:-auto}"   # auto = SGLang/checkpoint default; fp8_e4m3/bf16 are opt-ins
 EXTRA_ENV=()
 DRY_RUN=0
 
@@ -187,7 +182,7 @@ checkpoint_default_memfrac() {
   case "$CHECKPOINT" in
     fp8)   [[ "$SPECULATIVE" == "dflash2" ]] && printf '%s' "0.65" || printf '%s' "0.60" ;;
     bf16)  printf '%s' "0.70" ;;
-    nvfp4) printf '%s' "0.85" ;;
+    nvfp4) printf '%s' "0.75" ;;
   esac
 }
 checkpoint_default_model() {
