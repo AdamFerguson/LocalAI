@@ -102,8 +102,9 @@ Spark cells.
 The default emits the vendor DGX Spark `nvfp4 × mtp` cell (RadixArk repo,
 `--no-ple-offload-embedding`, mem-fraction 0.75, NEXTN 3/1/4, FP8 QSA indexer,
 FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus four stability pins
-the vendor cells leave unset: `--context-length 262144` (agent cap — the full
-1M window OOMs a single Spark under concurrent long sessions),
+the vendor cells leave unset: `--context-length 524288` (512K — the top of
+the measured working range on one Spark; the full 1M window OOMs under
+concurrent long sessions),
 `--max-total-tokens 524288` (fixed KV pool — `mem-fraction-static` is a
 fraction of memory *free at startup*, so the auto-sized pool swings wildly
 with box state), `--max-running-requests 16` (SGLang resets it to 48 when MTP
@@ -149,8 +150,8 @@ verified by the vendor, none re-measured in this repo):
 - **Cache settings: radix cache ON (default).** The vendor DGX Spark cells do
   not set `--max-total-tokens` and only tight 32 GB/16 GB cells disable radix
   cache or cap context. This recipe pins `--max-total-tokens 524288` and
-  caps `--context-length` at 262144 by default (measured on a single Spark:
-  512K-token inputs dropped free memory to ~5.9 GiB and 1M was not reachable —
+  defaults `--context-length` to 524288 (measured on a single Spark: 512K-token
+  inputs dropped free memory to ~5.9 GiB and 1M was not reachable —
   dev.classmethod). The engine reports its actual KV pool at startup; check
   that line before trusting concurrent sessions, and adjust
   `--memfrac`/`--ctx`/`--max-total-tokens` if you need more.
@@ -161,10 +162,12 @@ verified by the vendor, none re-measured in this repo):
 
 **Max concurrency.** The KV pool (printed as `max_total_num_tokens` after
 startup) is the binding constraint — the slot cap only decides admission.
-With the defaults (pool pinned 524288, ctx 262144) the math is clean: **~2
-full-length agent sessions fit, and 16 slots of short requests (8–32K) fit
-comfortably.** Long sessions beyond the pool get rejected or queue; that is
-the pool doing its job, not a bug. For more concurrent long sessions raise
+With the defaults (pool pinned 524288, ctx 524288) the pool holds exactly
+**one max-length 512K session**; typical agent sessions use far less, so
+several still fit, and 16 slots of short requests (8–32K) fit comfortably.
+Two max-length sessions will not both fit — raise `--max-total-tokens` if you
+need that. Sessions beyond the pool get rejected or queue; that is the pool
+doing its job, not a bug. For more concurrent long sessions raise
 `--memfrac` (0.85 measured ~3.6 GB free under load on luna — *not*
 comfortable — 0.65 is the conservative floor) or raise
 `--max-total-tokens` past 524288 while keeping `--ctx` sane. A single

@@ -41,12 +41,14 @@
 #   BF16), and the acceptance numbers are at ~40K context, not full 1M.
 #   Cache settings: radix cache ON (default; only tight 32GB/16GB cells
 #   disable it; RadixArk's own DFlash2 serving command disables it at 40K ctx).
-#   --context-length defaults to 262,144 for concurrent agent sessions. The
-#   full 1M native window OOMs a single Spark under concurrent long sessions
-#   (measured: 512K inputs dropping free memory to ~5.9 GiB, 1M not possible —
-#   dev.classmethod DGX Spark notes). Pass --ctx 1048576 to opt back into the
-#   full window on a quiet box. The engine prints max_total_num_tokens at
-#   startup and warns if the context exceeds the actual pool.
+#   --context-length defaults to 524,288 (512K) — the top of the measured
+#   working range on a single Spark (512K inputs left ~5.9 GiB free; 1M is not
+#   reachable / OOMs under concurrency — dev.classmethod DGX Spark notes).
+#   Pass --ctx 1048576 to opt into the full native window on a quiet box.
+#   Note: with --max-total-tokens pinned at 524288, the pool holds exactly ONE
+#   max-length 512K session; typical agent sessions use far less so several
+#   still fit, but two max-length sessions will not. The engine prints
+#   max_total_num_tokens at startup and warns if the context exceeds the pool.
 #   --max-total-tokens defaults to 524,288 so the KV pool is a FIXED absolute
 #   size regardless of box state: mem-fraction-static is a fraction of memory
 #   free at STARTUP, so the auto-sized pool swings wildly (measured 895k tokens
@@ -103,7 +105,7 @@ set -euo pipefail
 NAME="${NAME:-qwen4}"
 SERVED_NAME="${SERVED_NAME:-qwen4-35b-a3b}"
 PORT="${PORT:-30000}"
-CTX="${CTX:-262144}"
+CTX="${CTX:-524288}"
 IMAGE="${IMAGE:-lmsysorg/sglang:qwen4}"
 CHECKPOINT="${CHECKPOINT:-nvfp4}"
 SPECULATIVE="${SPECULATIVE:-mtp}"

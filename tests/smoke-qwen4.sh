@@ -49,7 +49,7 @@ check_absent() {
   pass "$name"
 }
 
-check_dry_run "default dry-run (NVFP4+MTP; 0.75, ctx 262144 agent cap, pool pinned 524288)" \
+check_dry_run "default dry-run (NVFP4+MTP; 0.75, ctx 524288 = 512K, pool pinned 524288)" \
   "--name qwen4" "lmsysorg/sglang:qwen4" "RadixArk/Qwen4-35B-A3B-NVFP4" \
   "--mem-fraction-static 0.75" "--no-ple-offload-embedding" \
   "--trust-remote-code" "--tp 1" \
@@ -58,7 +58,7 @@ check_dry_run "default dry-run (NVFP4+MTP; 0.75, ctx 262144 agent cap, pool pinn
   "--reasoning-parser qwen4" "--tool-call-parser qwen4" \
   "--speculative-algorithm NEXTN" "--speculative-num-steps 3" \
   "--speculative-eagle-topk 1" "--speculative-num-draft-tokens 4" \
-  "--context-length 262144" "--max-running-requests 16" \
+  "--context-length 524288" "--max-running-requests 16" \
   "--max-total-tokens 524288" "--oom-score-adj -900" \
   "--enable-multimodal" \
   -- "$ROOT/$RECIPE" up --dry-run
