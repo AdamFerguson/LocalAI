@@ -75,6 +75,7 @@ test: ## run the hermetic smoke suites (no GPU needed)
 	bash tests/smoke-lingsante.sh
 	bash tests/smoke-qwen4.sh
 	bash tests/smoke-nemotron-decision.sh
+	bash tests/smoke-decision.sh
 
 help: ## list available targets
 	@echo "Generic recipe targets (one per recipe: $(RECIPES)):"; \

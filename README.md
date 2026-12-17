@@ -317,6 +317,15 @@ scores.
 **License.** OpenMDW-1.1 — commercial use OK, attribution required (keep the
 checkpoint's attribution/NOTICE with any redistribution).
 
+**Agent wiring.** `decision/` ships the client side (all stdlib-only):
+`decide.py` (CLI, single + batch questions, scriptable confidence exit code),
+a zero-dependency **stdio MCP server** (one `decide` tool — register with pi
+via `pi mcp add`, Hermes via `mcp_servers:`, or any MCP client), and the
+Hermes integration: a **`pre_tool_call` safety-gate hook** (asks the decision
+model whether a terminal command is risky; blocks above threshold; fail-open
+if the server is down) plus a **skill** teaching the bounded-decision
+patterns. See `decision/README.md`.
+
 ## Contributing recipes
 
 Deployment scripts for AI models that go on the DGX Sparks belong in this repo — as long as they contain no private or sensitive data (no credentials, hosts with real IPs/accounts, internal paths or logs). New recipes: **one file in `recipes/` per model** with a shared CLI interface (`up`/`down`/`status`/`verify`/`diag`/`pool` + `--dry-run` + `--wait`, env overrides for port/memfrac/ctx/image), wire it into the `Makefile` the same way `deploy-inkling.sh` is, and add a `tests/` smoke check.

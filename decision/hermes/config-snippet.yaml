@@ -1,0 +1,47 @@
+# Nemotron Decision — Hermes wiring (opt-in snippets).
+#
+# Merge the pieces you want into ~/.hermes/config.yaml (or per-profile
+# config). Never hand-edit around these blocks — indentation matters.
+# Replace <spark-host> with the machine running the decision server
+# (recipe: recipes/deploy-nemotron-decision.sh, default port 30000).
+
+# ── 1. SAFETY GATE: pre_tool_call hook on terminal commands ─────────────
+# First use of each (event, command) pair prompts for consent; the decision
+# persists in ~/.hermes/shell-hooks-allowlist.json. Test with: hermes hooks test
+#
+# Deploy the gate script first:
+#   mkdir -p ~/.hermes/agent-hooks
+#   cp <LocalAI>/decision/hermes/decide_gate.py ~/.hermes/agent-hooks/
+#
+# Set the endpoint for the hook process (e.g. in ~/.hermes/.env or your shell):
+#   NEMOTRON_DECISION_URL=http://<spark-host>:30000
+# Tunables (env): GATE_THRESHOLD (default 0.7), GATE_TIMEOUT (default 5s).
+#
+# FAIL-OPEN by design: decision server down/timeout => commands are allowed
+# (Hermes' own dangerous-command approval still applies). The gate is an
+# advisory model layer, NOT a security boundary.
+
+hooks:
+  pre_tool_call:
+    matcher: "terminal"
+    command: "python3 ~/.hermes/agent-hooks/decide_gate.py"
+    timeout: 10
+    fail_closed: false
+
+# ── 2. OPTIONAL: the decide capability as an MCP tool ───────────────────
+# Appears as mcp_nemotron_decision_decide in every conversation. Requires the
+# `mcp` Python package in the Hermes environment (pip install mcp); restart
+# Hermes after adding. The zero-dependency server speaks stdio MCP itself.
+
+# mcp_servers:
+#   nemotron_decision:
+#     command: "python3"
+#     args: ["<absolute-path>/LocalAI/decision/nemotron_decision_mcp.py"]
+#     env:
+#       NEMOTRON_DECISION_URL: "http://<spark-host>:30000"
+
+# ── 3. SKILL: on-demand decision patterns ───────────────────────────────
+# Copy the skill directory into your Hermes skills dir so agents load it when
+# a bounded decision comes up:
+#   cp -r <LocalAI>/decision/hermes/skills/nemotron-decision ~/.hermes/skills/
+# (per-profile: ~/.hermes/profiles/<name>/skills/)
