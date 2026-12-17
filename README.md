@@ -11,6 +11,7 @@ experiment notes only.
 | `deploy-inkling.sh` | Serve Thinking Machines' Inkling-2-Mini (looped MoE) on a DGX Spark with SGLang: single-replica TP=1 topology, tuned page-size, MoE fusion, optional DSpark or DFlash 2 speculative decoding. |
 | `deploy-lingsante.sh` | Research recipe for InclusionAI's LingSante-3.1-flash (560B MoE, 25B active, medical) on a 2× DGX Spark setup: refuses the vendor MXFP4 path that cannot fit, serves the one viable single-Spark profile (vcruz305 SAGE REXL3 1.51 bpw pack, ~106 GiB resident), and is honest about what is and is not proven. |
 | `deploy-qwen4.sh` | Qwen4-35B-A3B (Qwen's hybrid GDN + QSA MoE, 1M context) on a DGX Spark via SGLang: the vendor DGX Spark cells (NVFP4+MTP default, optional FP8 official, optional BF16 max-fidelity; gated opt-in DFlash2), explicit `--max-running-requests`, honest caveats. |
+| `deploy-nemotron-decision.sh` | NVIDIA Nemotron 3.5 Decision 8B (decision model: state + question + options → option probabilities, no text generation) on a DGX Spark via SGLang: BF16 verified-cell default, NVFP4 opt-in, pinned nightly image with the decision stack, `/v1/decisions` verify gate, prefill-ceiling and qwen4-coexistence guidance, LoRA post-training hook. |
 
 ## Makefile
 
@@ -21,7 +22,7 @@ recipe CLI — so adding a recipe is one line in the `RECIPES` list (or nothing:
 **Generic recipe targets** (one per recipe × verb — `up-<recipe>`,
 `dry-run-<recipe>`, `status-<recipe>`, `verify-<recipe>`, `logs-<recipe>`,
 `stop-<recipe>`, `diag-<recipe>`, `pool-<recipe>`). Recipes: `inkling`,
-`lingsante`, `qwen4`.
+`lingsante`, `qwen4`, `nemotron-decision`.
 
 **Inkling special profiles** (explicit, take precedence over patterns):
 `make up`, `make up-agents` (360K, 0.85, graph bs 16, cap 8),
@@ -49,6 +50,11 @@ production.
 `tests/smoke-lingsante.sh` is the same class of hermetic check for the LingSante
 recipe: `bash -n`, `--dry-run` assertions (default hole, `SERVE_CMD` echoed,
 `NAME` override), and refusal guards (MXFP4 path, unknown flag, missing pack).
+
+`tests/smoke-nemotron-decision.sh` covers the Nemotron Decision recipe:
+`bash -n`, `--dry-run` assertions (BF16 verified-cell default, NVFP4 opt-in,
+no `--mem-fraction-static` by default, sidecar memfrac/prefill knobs, LoRA
+join, metrics toggle), and refusal guards (unknown flag, bad checkpoint).
 
 ## LingSante-3.1-flash on 2× GB10
 
@@ -230,6 +236,86 @@ full-context sessions.
 `make test` runs the hermetic smoke checks (no GPU/docker). Recipe is **not
 re-measured in this repo** — gate on a deterministic completion before
 trusting in production.
+
+## Nemotron 3.5 Decision 8B on a single DGX Spark
+
+`recipes/deploy-nemotron-decision.sh` serves NVIDIA's first open decision
+model: an 8B Ministral-backbone model with **fully bidirectional attention**
+that returns the probability of every option for typed questions — no text is
+generated. You send a *state* (text/JSON), a *question*, and *options*
+(`choice` / `yes_no` / `score`), and get probabilities plus a confidence
+(`label_mass`) back in one pass (~18 ms median per decision on an RTX PRO
+6000; on the speed/accuracy frontier in EXO Labs' local.ai benchmark **on DGX
+Spark**). It is a router / safety gate / triage sidecar — **not** a chat
+model: don't point a chat client or a litellm chat route at it (the
+checkpoint rejects multi-token generation and images).
+
+```bash
+make up-nemotron-decision                          # BF16 (the verified DGX Spark cell)
+make up-nemotron-decision ARGS="--checkpoint nvfp4" # ~6.6 GiB weights (Blackwell; verify first)
+make verify-nemotron-decision                      # POSTs a real /v1/decisions request
+```
+
+**API** (SGLang extensions — plain HTTP, not OpenAI SDK methods):
+`POST /v1/decisions` and `POST /v1/systemone` on the recipe's port. Limits
+per checkpoint: 512 questions per request, 2–501 options/levels, 131,072
+tokens per read. Example:
+
+```bash
+curl -s http://127.0.0.1:30000/v1/decisions -H 'Content-Type: application/json' -d '{
+  "model": "nemotron-decision",
+  "input": {"ticket": "The service is down. All users are affected."},
+  "questions": [
+    {"id": "down", "type": "yes_no", "question": "Is the service down?"},
+    {"id": "team", "type": "choice", "question": "Which team should handle this?",
+     "options": [{"name": "billing", "description": "Payments and invoices"},
+                 {"name": "operations", "description": "Service outages"}]}
+  ]}'
+# → answers.down.probabilities.yes, answers.team.choice, …
+```
+
+**Checkpoints.** BF16 (~17 GB) is the default and the cell the vendor matrix
+marks *verified* on DGX Spark 128 GB. NVFP4 (~6.6 GiB; mixed NVFP4/FP8
+projections, BF16 activations) is an opt-in: GB10 is Blackwell and the
+Marlin-style W4A16 path worked for Qwen4's experts on SM121, but this
+checkpoint's NVFP4 layout is **not re-verified on SM121 in this repo** — try
+it and gate on `verify`.
+
+**Image pin.** Default image is `lmsysorg/sglang:nightly-dev-cu13-20261215-2e64d25d`
+(arm64 manifest confirmed, CUDA 13). The decision stack is present at that
+exact commit (verified against the GitHub tree), and it is the **newest**
+published nightly — lmsysorg's nightly builds stopped at 2026-12-15, and the
+other tags (`latest` Dec 1, `qwen4` Dec 4, `spark` Nov 2025) all predate the
+decision merge. `verify` is the gate: HTTP 404 on `/v1/decisions` means the
+image predates decision support — re-pin via `--image` / `IMAGE` with a newer
+nightly or a source build.
+
+**Prefill ceiling (the one real gotcha).** No `--mem-fraction-static` is
+passed by default: automatic sizing keeps a 128K-token prefill ceiling on
+GPUs with ≥60 GiB (a Spark qualifies). Passing `--mem-fraction-static`
+skips automatic activation sizing and **drops the ceiling to 16K** unless
+`--max-prefill-tokens` raises it; oversized prompts fail hard ("requires the
+complete prompt in one prefill"). The checkpoint limit is 131,072 tokens per
+read either way.
+
+**Coexistence with qwen4 on one Spark** (arithmetic, not measured): BF16
+(~17 GB weights + pool) does **not** fit beside qwen4 @ 0.75 (~30 GB free)
+without pushing the OS under the 12 GiB floor. Cleanest is running this on
+the *other* Spark. If it must share: NVFP4 sidecar
+(`--memfrac 0.35 --max-prefill 16384`, ~7 GB weights) or drop qwen4 to 0.65
+and run BF16 at `--memfrac 0.45`. Co-located runs need distinct `--port`
+values (`check_port` refuses collisions).
+
+**Post-training.** LoRA adapters are first-class: `--lora name=/path`
+(repeatable — each becomes a separate value of one `--lora-paths`, SGLang's
+`nargs="*"` form), then request `"model": "<served-name>:name"`. NVIDIA's
+open recipes: NeMo AutoModel and the model-distillation-finetuning-recipes
+repo (a Docusign example: F1 66%→82% on document classification, ~3 h on one
+GPU). Validate adapters on examples from their intended task before trusting
+scores.
+
+**License.** OpenMDW-1.1 — commercial use OK, attribution required (keep the
+checkpoint's attribution/NOTICE with any redistribution).
 
 ## Contributing recipes
 

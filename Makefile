@@ -9,12 +9,12 @@
 #   stop-<recipe>        stop and remove the container
 #   diag-<recipe>        full picture: container, logs, pool
 #   pool-<recipe>        print the engine-reported context / KV pool
-# Recipes: inkling (measured defaults), lingsante, qwen4.
+# Recipes: inkling (measured defaults), lingsante, qwen4, nemotron-decision.
 # ARGS is forwarded: make up-qwen4 ARGS="--wait 120"
 #
 # Inkling special profiles stay explicit below.
 
-RECIPES := inkling lingsante qwen4
+RECIPES := inkling lingsante qwen4 nemotron-decision
 
 # ── generic lifecycle targets (pattern rules) ─────────────────────
 .PHONY: up-% dry-run-% status-% verify-% logs-% stop-% diag-% pool-%
@@ -74,6 +74,7 @@ test: ## run the hermetic smoke suites (no GPU needed)
 	bash tests/smoke.sh
 	bash tests/smoke-lingsante.sh
 	bash tests/smoke-qwen4.sh
+	bash tests/smoke-nemotron-decision.sh
 
 help: ## list available targets
 	@echo "Generic recipe targets (one per recipe: $(RECIPES)):"; \
