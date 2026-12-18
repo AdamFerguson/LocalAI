@@ -65,7 +65,20 @@
 #     BF16 here at --memfrac ~0.45. The headroom formula in check_memory
 #     assumes an otherwise-free box; for sidecars compute against the free
 #     memory at startup. Co-located runs need distinct --port values
-#     (check_port refuses collisions).
+#     (`check_port` refuses collisions).
+#
+# SMALL FOOTPRINT (--lean)
+# ------------------------
+# --lean = NVFP4 weights + --mem-fraction-static 0.12 + --max-prefill-tokens
+# 16384: on an EMPTY box that is a ~14 GiB engine budget (~105 GiB stays with
+# the OS), so the decision model can live permanently beside qwen4 instead of
+# needing its own machine. Flags you pass explicitly win over the profile.
+# Trade-off: the 16K prefill ceiling rejects reads longer than ~16K tokens
+# (gate/triage states are usually <2K; the checkpoint allows 131,072).
+# For a SIDECAR beside another engine, mem-fraction is a fraction of memory
+# FREE AT STARTUP — 0.12 of ~30 GB free is ~3.6 GiB, too small to load: pass
+# --memfrac ~0.4 (or compute 12 GiB / free-at-startup) instead of --lean's
+# default.
 #
 # POST-TRAINING
 # -------------
@@ -82,6 +95,7 @@
 # Usage:
 #   ./deploy-nemotron-decision.sh up                     # BF16 (verified cell)
 #   ./deploy-nemotron-decision.sh up --checkpoint nvfp4  # ~6.6 GiB (Blackwell; verify first)
+#   ./deploy-nemotron-decision.sh up --lean               # small footprint: NVFP4 + 0.12 + 16K prefill (~14 GiB budget, empty box)
 #   ./deploy-nemotron-decision.sh up --memfrac 0.35 --max-prefill 16384  # sidecar profile
 #   ./deploy-nemotron-decision.sh up --lora task=/opt/adapters/triage
 #   ./deploy-nemotron-decision.sh up --dry-run           # print the container command
@@ -107,11 +121,13 @@ if [[ -n "$LORA_PATHS" ]]; then
 fi
 USER_MODEL=0
 if [[ -n "$MODEL" ]]; then USER_MODEL=1; fi
+USER_CHECKPOINT=0
 OOM_SCORE_ADJ="${OOM_SCORE_ADJ:--900}"
 WAIT="${WAIT:-900}"
 METRICS="${METRICS:-1}"
 EXTRA_ENV=()
 DRY_RUN=0
+LEAN=0
 
 if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
   CACHE="${CACHE:-$(getent passwd "$SUDO_USER" | cut -d: -f6)/.cache}"
@@ -129,7 +145,8 @@ CMD="${1:-up}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run)       DRY_RUN=1 ;;
-    --checkpoint)    CHECKPOINT="$2"; shift ;;
+    --lean)          LEAN=1 ;;
+    --checkpoint)    CHECKPOINT="$2"; USER_CHECKPOINT=1; shift ;;
     --port)          PORT="$2"; shift ;;
     --name)          NAME="$2"; shift ;;
     --image)         IMAGE="$2"; shift ;;
@@ -146,6 +163,18 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+# --lean: small-footprint sidecar profile. Applies only to knobs the user did
+# not set explicitly (see the SMALL FOOTPRINT header section for the math).
+if (( LEAN )); then
+  (( USER_CHECKPOINT )) || CHECKPOINT="nvfp4"
+  [[ -n "$MEMFRAC" ]]     || MEMFRAC="0.12"
+  [[ -n "$MAX_PREFILL" ]] || MAX_PREFILL="16384"
+  log "lean profile: checkpoint=$CHECKPOINT mem-fraction=${MEMFRAC} max-prefill=${MAX_PREFILL} (~14 GiB engine budget on an EMPTY box; mem-fraction is a fraction of memory free at STARTUP — for a sidecar beside another engine pass a higher --memfrac)"
+  if [[ "$CHECKPOINT" == "bf16" ]] && python3 -c "import sys; sys.exit(0 if float('${MEMFRAC}') < 0.16 else 1)" 2>/dev/null; then
+    log "WARN: BF16 weights are ~17 GiB — mem-fraction ${MEMFRAC} may not fit them; consider --memfrac 0.20 with --lean"
+  fi
+fi
 
 checkpoint_default_model() {
   case "$CHECKPOINT" in

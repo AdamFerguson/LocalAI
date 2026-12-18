@@ -73,6 +73,18 @@ check_dry_run "--checkpoint nvfp4 (~6.6 GiB, Blackwell opt-in)" \
   "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4" \
   -- "$ROOT/$RECIPE" up --checkpoint nvfp4 --dry-run
 
+check_dry_run "--lean = nvfp4 + 0.12 memfrac + 16K prefill sidecar profile" \
+  "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4" "--mem-fraction-static 0.12" \
+  "--max-prefill-tokens 16384" "lean profile" \
+  -- "$ROOT/$RECIPE" up --lean --dry-run
+
+check_dry_run "--lean respects an explicit --checkpoint override" \
+  "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16" "--mem-fraction-static 0.12" \
+  -- "$ROOT/$RECIPE" up --lean --checkpoint bf16 --dry-run
+
+check_absent "--lean keeps an explicit --memfrac override" "--mem-fraction-static 0.12" \
+  -- "$ROOT/$RECIPE" up --lean --memfrac 0.3 --dry-run
+
 check_dry_run "--memfrac sidecar profile emits the flag + 16K-ceiling warning" \
   "--mem-fraction-static 0.35" "16K" \
   -- "$ROOT/$RECIPE" up --memfrac 0.35 --dry-run

@@ -298,6 +298,15 @@ skips automatic activation sizing and **drops the ceiling to 16K** unless
 complete prompt in one prefill"). The checkpoint limit is 131,072 tokens per
 read either way.
 
+**Small footprint (`--lean`).** `--lean` = NVFP4 weights + mem-fraction 0.12
++ 16K prefill ceiling: on an empty box that's a ~14 GiB engine budget (~105
+GiB stays with the OS), so the decision model can live permanently beside
+qwen4 instead of needing its own machine. Explicit flags win over the
+profile. For a sidecar beside another engine, remember mem-fraction is a
+fraction of memory *free at startup* — ~0.4 of ~30 GB free ≈ a 12 GiB
+budget, not 0.12. Trade-off: reads longer than ~16K tokens are rejected
+(gate/triage states are usually <2K).
+
 **Coexistence with qwen4 on one Spark** (arithmetic, not measured): BF16
 (~17 GB weights + pool) does **not** fit beside qwen4 @ 0.75 (~30 GB free)
 without pushing the OS under the 12 GiB floor. Cleanest is running this on
