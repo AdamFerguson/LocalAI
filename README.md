@@ -12,6 +12,7 @@ experiment notes only.
 | `deploy-lingsante.sh` | Research recipe for InclusionAI's LingSante-3.1-flash (560B MoE, 25B active, medical) on a 2× DGX Spark setup: refuses the vendor MXFP4 path that cannot fit, serves the one viable single-Spark profile (vcruz305 SAGE REXL3 1.51 bpw pack, ~106 GiB resident), and is honest about what is and is not proven. |
 | `deploy-qwen4.sh` | Qwen4-35B-A3B (Qwen's hybrid GDN + QSA MoE, 1M context) on a DGX Spark via SGLang: the vendor DGX Spark cells (NVFP4+MTP default, optional FP8 official, optional BF16 max-fidelity; gated opt-in DFlash2), explicit `--max-running-requests`, honest caveats. |
 | `deploy-nemotron-decision.sh` | NVIDIA Nemotron 3.5 Decision 8B (decision model: state + question + options → option probabilities, no text generation) on a DGX Spark via SGLang: BF16 verified-cell default, NVFP4 opt-in, pinned nightly image with the decision stack, `/v1/decisions` verify gate, prefill-ceiling and qwen4-coexistence guidance, LoRA post-training hook. |
+| `deploy-muse-glimmer.sh` | Meta Muse Glimmer 1.5 30B (dense multimodal agentic: text+image+video, 1M+ context) on a DGX Spark via SGLang: NVFP4 + DFlash-2 drafter default (cookbook-verified image pin), BF16 opt-in, `muse` reasoning/tool parsers, replicas-not-TP topology guidance, four-stage `verify` gate. |
 
 ## Makefile
 
@@ -22,7 +23,7 @@ recipe CLI — so adding a recipe is one line in the `RECIPES` list (or nothing:
 **Generic recipe targets** (one per recipe × verb — `up-<recipe>`,
 `dry-run-<recipe>`, `status-<recipe>`, `verify-<recipe>`, `logs-<recipe>`,
 `stop-<recipe>`, `diag-<recipe>`, `pool-<recipe>`). Recipes: `inkling`,
-`lingsante`, `qwen4`, `nemotron-decision`.
+`lingsante`, `qwen4`, `nemotron-decision`, `muse-glimmer`.
 
 **Inkling special profiles** (explicit, take precedence over patterns):
 `make up`, `make up-agents` (360K, 0.85, graph bs 16, cap 8),
@@ -55,6 +56,13 @@ recipe: `bash -n`, `--dry-run` assertions (default hole, `SERVE_CMD` echoed,
 `bash -n`, `--dry-run` assertions (BF16 verified-cell default, NVFP4 opt-in,
 no `--mem-fraction-static` by default, sidecar memfrac/prefill knobs, LoRA
 join, metrics toggle), and refusal guards (unknown flag, bad checkpoint).
+
+`tests/smoke-muse-glimmer.sh` covers the Muse Glimmer recipe: `bash -n`,
+`--dry-run` assertions (NVFP4 + DFlash-2 default with the cookbook-verified
+flag set, BF16 checkpoint swap, `--no-drafter`, `--text-only`, KV-dtype
+overrides + the loud nvfp4 warning, ctx/pool-pin overrides, env passthrough,
+name/memfrac overrides), and refusal guards (unknown flag, bad checkpoint,
+GGUF/packed-INT4 out-of-scope, bad kv-dtype, bad DRAFTER).
 
 ## LingSante-3.1-flash on 2× GB10
 
@@ -334,6 +342,91 @@ Hermes integration: a **`pre_tool_call` safety-gate hook** (asks the decision
 model whether a terminal command is risky; blocks above threshold; fail-open
 if the server is down) plus a **skill** teaching the bounded-decision
 patterns. See `decision/README.md`.
+
+## Muse Glimmer 1.5 30B on a single DGX Spark
+
+`recipes/deploy-muse-glimmer.sh` serves Meta's Muse Glimmer 1.5: a 30B dense
+multimodal reasoning model (~28B decoder + 1.8B ViT-G/14 perception encoder,
+52 layers) built for long-running agentic and coding sessions. Hybrid
+attention — 39 sliding-window layers (window 2048) + 13 global attention
+layers (NoPE) — GQA 32Q/2KV, 1M+ token context, text+image+video input (no
+audio), Apache 2.0, released 2026-12-17/18. Reasoning is always on: depth is
+set per request via `chat_template_kwargs.reasoning_effort`
+(`low|medium|high|xhigh`, default `xhigh`; use `high`/`xhigh` for agentic
+work). Recommended sampling: `temperature=1.0, top_p=0.95, top_k=64`.
+
+**Engine: SGLang only.** Native Muse Glimmer 1.5 support merged 2026-12-19
+(sglang#59492, merge `fe4a794aaf70`, branch `muse-glimmer-1.5` — not in a
+release yet). Meta's own `muse-inference` runtime is deliberately **not**
+used: its CUDA path is x86-64-only (GB10 is aarch64) and it is single-user by
+design — wrong fit for concurrent agent sessions.
+
+```bash
+make up-muse-glimmer                                # NVFP4 + DFlash-2 (verified Spark cell)
+make up-muse-glimmer ARGS="--checkpoint bf16"       # BF16 + BF16 assistant (image/video verified)
+make up-muse-glimmer ARGS="--no-drafter"            # Standard decoding only
+make up-muse-glimmer ARGS="--text-only"             # skip the vision tower
+make verify-muse-glimmer                            # 4-stage gate: health, reasoning, tool call, image
+```
+
+**Image pin.** Default `lmsysorg/sglang:dev-muse-glimmer-15` — the
+cookbook's verified image, built from branch commit `871b8b40` (arm64
+manifest confirmed on Docker Hub). The final PR merge landed ~11 h *after*
+the image was pushed, so if `verify` fails, rebuild from source at the merge
+commit (cookbook Python path: `git fetch origin
+pull/59492/head:muse-glimmer-1.5`) and re-pin via `--image` / `IMAGE`.
+`verify` is the gate that Muse 1.5 support is included. Never use the
+`qwen4` tag (predates Muse support); `latest`/nightly tags are built from
+main, which does not carry the 1.5 model code yet.
+
+**Defaults** mirror the cookbook's verified DGX Spark cells plus this repo's
+stability pins: `meta-models/Muse-Glimmer-1.5-30B-NVFP4` (~17.4 GB QAD) with
+the DFlash-2 drafter ON (`Muse-Glimmer-1.5-30B-NVFP4-assistant`, ~1.9 GB,
+`--speculative-algorithm DFLASH --speculative-draft-model-quantization
+modelopt_fp4 --speculative-draft-kv-cache-dtype bf16 --speculative-num-draft-tokens
+16`; `--no-drafter` disables — the draft always keeps BF16 KV),
+`--reasoning-parser muse --tool-call-parser muse`, `--kv-cache-dtype bf16`,
+`--context-length 262144`, `--max-total-tokens 1048576` (a ceiling — pass `""`
+to unpin), `--max-running-requests 16`, `--oom-score-adj -900`,
+`--mem-fraction-static 0.80`.
+
+**KV math.** ~13 KB/token across the 13 global attention layers (13 × 2 (K+V)
+× 2 KV heads × 128 dim × 2 bytes) + ~82 MB/seq SWA window (39 × 2048) ⇒
+~3.4 GB KV per 256K session, ~13+ GB for a 1M-token session. The model
+supports 1M+; `--ctx 1048576` is a quiet-box experiment. The cookbook caps
+DFlash-2 on Spark at `--ctx 65536` "to leave room for CUDA graph capture" —
+if startup dies during graph capture at 256K, drop `--ctx` to 65536 first.
+
+**Mem-fraction 0.80 assumes a DEDICATED node.** The vendor-verified Spark
+cells are far more conservative (0.38–0.40 NVFP4, 0.65–0.75 BF16) — use those
+for shared boxes. Mem-fraction is a fraction of memory *free at startup*:
+beside qwen4 @ 0.75 (~92 GiB reserved) only ~30 GB is free, which cannot hold
+19.3 GiB of weights + pool even at 0.4 — the script refuses < 12 GiB
+headroom, but the cleanest answer is one model per Spark.
+
+**Topology: replicas, not TP.** Two Sparks = two independent containers
+(distinct `--port` values) behind sol's LiteLLM gateway. Do NOT TP=2: at
+~19.3 GB of weights the model fits one Spark with room to spare — TP2 adds
+cross-device sync overhead for zero capacity gain.
+
+**Multimodal.** The vision tower loads by default; `--text-only` adds
+`--language-model-only` (frees memory; SGLang then rejects image/video
+requests). Honest caveat: the cookbook's verified matrix covers **NVFP4
+text-only** — the image/video checks passed on the **BF16** checkpoint (incl.
+DGX Spark). If `verify`'s image round-trip fails on NVFP4, retry with
+`--checkpoint bf16`.
+
+**NVFP4 KV is an opt-in experiment** (`--kv-dtype nvfp4`, loud warning):
+needs Blackwell + `flashinfer-cubin`, the cookbook offers it B200-only, and
+the Qwen4 NVFP4-KV crash/fallback precedent on SM121 (sglang #36806) means
+verify-before-trust on GB10.
+
+**Honest caveats.** No GB10 measurements exist yet for this stack — every
+number here is vendor-verified (SGLang cookbook, image `871b8b40`) or
+arithmetic, none re-measured in this repo. PR-era flags may shift: the merge
+postdates the pinned image; rebuild from source at `fe4a794aaf70` if `verify`
+fails. Change ONE knob per restart — unified memory is shared with the OS.
+First start downloads ~19.3 GB (NVFP4 + drafter) and compiles kernels.
 
 ## Contributing recipes
 
