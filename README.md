@@ -13,6 +13,7 @@ experiment notes only.
 | `deploy-qwen4.sh` | Qwen4-35B-A3B (Qwen's hybrid GDN + QSA MoE, 1M context) on a DGX Spark via SGLang: the vendor DGX Spark cells (NVFP4+MTP default, optional FP8 official, optional BF16 max-fidelity; gated opt-in DFlash2), explicit `--max-running-requests`, honest caveats. |
 | `deploy-nemotron-decision.sh` | NVIDIA Nemotron 3.5 Decision 8B (decision model: state + question + options → option probabilities, no text generation) on a DGX Spark via SGLang: BF16 verified-cell default, NVFP4 opt-in, pinned nightly image with the decision stack, `/v1/decisions` verify gate, prefill-ceiling and qwen4-coexistence guidance, LoRA post-training hook. |
 | `deploy-muse-glimmer.sh` | Meta Muse Glimmer 1.5 30B (dense multimodal agentic: text+image+video, 1M+ context) on a DGX Spark via SGLang: NVFP4 + DFlash-2 drafter default (cookbook-verified image pin), BF16 opt-in, `muse` reasoning/tool parsers, replicas-not-TP topology guidance, four-stage `verify` gate. |
+| `deploy-cascade3.sh` | NVIDIA Nemotron-Labs Cascade-3 30B-A3B (hybrid Mamba/MoE agentic-coding model, ~3B active, OpenMDW-1.1) on a DGX Spark via SGLang: BF16-only default (vendor quants don't exist yet — refusal with the math), `nemotron_3` reasoning + `qwen3_coder` tool parsers, cheap-KV/long-context guidance, no-MTP note, tool-call `verify` gate. |
 
 ## Makefile
 
@@ -23,7 +24,7 @@ recipe CLI — so adding a recipe is one line in the `RECIPES` list (or nothing:
 **Generic recipe targets** (one per recipe × verb — `up-<recipe>`,
 `dry-run-<recipe>`, `status-<recipe>`, `verify-<recipe>`, `logs-<recipe>`,
 `stop-<recipe>`, `diag-<recipe>`, `pool-<recipe>`). Recipes: `inkling`,
-`lingsante`, `qwen4`, `nemotron-decision`, `muse-glimmer`.
+`lingsante`, `qwen4`, `nemotron-decision`, `muse-glimmer`, `cascade3`.
 
 **Inkling special profiles** (explicit, take precedence over patterns):
 `make up`, `make up-agents` (360K, 0.85, graph bs 16, cap 8),
@@ -427,6 +428,69 @@ arithmetic, none re-measured in this repo. PR-era flags may shift: the merge
 postdates the pinned image; rebuild from source at `fe4a794aaf70` if `verify`
 fails. Change ONE knob per restart — unified memory is shared with the OS.
 First start downloads ~19.3 GB (NVFP4 + drafter) and compiles kernels.
+
+## Nemotron Cascade-3 30B-A3B on a single DGX Spark
+
+NVIDIA's agentic-coding specialist (released 2026-12-18, OpenMDW-1.1): 30B
+MoE with **~3B activated per token**, hybrid `NemotronHForCausalLM` — 52
+layers = 23 Mamba + 23 MoE + 6 attention, 128 routed experts (6/token) + 1
+shared, GQA 32Q/2KV, config context 1M. NVIDIA-reported: Terminal-Bench 2.1
+**85.3**, SWE-Verified 75.7, NL2Repo 55.6, CyberGym 74.5 — it ties
+Qwen4-35B-A3B on agentic coding (qwen4 leads DeepSWE 61.8 vs 55.4 and the
+TB 4.x line) and is **not** a general reasoner (HLE-no-tools 15.4, below
+every comparison model).
+
+```bash
+./recipes/deploy-cascade3.sh up             # BF16 defaults, multi-agent safe
+./recipes/deploy-cascade3.sh up --dry-run   # print the docker command
+make up-cascade3 ARGS="--ctx 1048576"       # 1M-context opt-in (dedicated box)
+./recipes/deploy-cascade3.sh verify         # served name + tool-call + reasoning gate
+```
+
+**Engine: SGLang, not the card's vLLM command.** The card quick-starts
+vLLM ≥ 0.25.1 (a `nano_v3` reasoning-parser plugin shipped in the
+checkpoint's `scripts/` + the `qwen3_coder` tool parser). SGLang has been
+native for `nemotron_h` since 2025-10 (actively maintained — a 2026-12-15
+commit), both parsers are in-tree (`qwen3_coder` detector, `nemotron_3`
+reasoning parser), and this repo's proven Spark stack (qwen4, the same
+hybrid-Mamba family shape) already runs SGLang on both boxes. The card's
+vLLM flags remain a documented fallback; its tested hardware is
+H100/H200/GB200 — **not GB10**.
+
+**Checkpoints: BF16 only for now.** `nvidia/Nemotron-Labs-Cascade-3-30B-A3B`
+(~63 GB on disk). No vendor NVFP4/FP8 exists yet — all 16 community
+quantizations at release are GGUF/MLX/oQ formats SGLang cannot load — so
+`--checkpoint nvfp4` is refused with the math. SGLang ships
+`nemotron_h_nvfp4_layout.py` (engine side ready): re-enable when NVIDIA
+publishes, gated on `verify` (the Qwen4 NVFP4-KV precedent, sglang #36806,
+says verify-before-trust on SM121 regardless). **No MTP weights** ship in
+the checkpoint (no `mtp_hybrid_override_pattern` in config.json) → no
+speculative decoding; the 3B-active design is the speed lever instead.
+
+**Memory (arithmetic from the published config, not measured).** Attention
+KV is cheap — only 6 attention layers × 2 KV heads × head_dim 128 ≈ 6
+KB/token, so a 1M-token context ≈ 6 GB. Mamba state is per-sequence
+(~25–50 MB × `--max-running-requests`). Defaults: memfrac 0.75, ctx 524288,
+pool pinned 1048576 (soern determinism), 16-sequence cap. It does **not**
+fit beside qwen4 @ 0.75 (~92 GB reserved) on one Spark: dedicate a node, or
+replace qwen4 (peers on agentic coding — Cascade-3 is cheaper per token at
+3B active; qwen4 keeps DeepSWE/TB4.x and the Apache license).
+
+**Sampling & harnesses.** Card defaults: temperature 1.0, top_p 0.95, top_k
+disabled; thinking mode is on via the chat template. NVIDIA evaluated with
+mini-swe-agent, Claude Code, OpenCode and OpenHands — any OpenAI-compatible
+client works with model `nemotron-cascade-3`.
+
+**Honest caveats.** The model is ~1 day old at this writing: zero GB10
+measurements exist, NVIDIA publishes no long-context scores (the 1M config
+limit is unproven — `--ctx` above the 524288 default warns), and the
+technical report is still "soon". The pinned image (Dec-15 nightly
+`2e64d25d`) misses the Dec-15 "Precompile Mamba2 prefill kernels" perf
+commit by ~1.7 h — core `nemotron_h` support is unaffected; re-pin via
+`--image` when the next cu13 nightly publishes. The card recommends a
+float32 Mamba state cache; this recipe defaults to bf16 (repo precedent,
+lighter) with `--ssm-dtype float32` one flag away. Change ONE knob per
+restart. First start downloads ~63 GB and compiles Mamba2 kernels.
 
 ## Contributing recipes
 
