@@ -486,11 +486,16 @@ measurements exist, NVIDIA publishes no long-context scores (the 1M config
 limit is unproven — `--ctx` above the 524288 default warns), and the
 technical report is still "soon". The pinned image (Dec-15 nightly
 `2e64d25d`) misses the Dec-15 "Precompile Mamba2 prefill kernels" perf
-commit by ~1.7 h — core `nemotron_h` support is unaffected; re-pin via
-`--image` when the next cu13 nightly publishes. The card recommends a
-float32 Mamba state cache; this recipe defaults to bf16 (repo precedent,
-lighter) with `--ssm-dtype float32` one flag away. Change ONE knob per
-restart. First start downloads ~63 GB and compiles Mamba2 kernels.
+commit (#51984, `4852556f6`) by ~1.7 h — core `nemotron_h` support is
+unaffected, but without it Mamba2 prefill kernels JIT-compile on demand
+(recurring prefill stalls on variable-length prompts). lmsysorg's cu13
+nightlies **stopped at this pin** (rolling `dev-cu13` = identical digest,
+checked 2026-12-19), so the fix means a source build at >= `4852556f6` or
+the next published tag; related open bug #54201 (prefill CUDA-graph replay).
+The card recommends a float32 Mamba state cache; this recipe defaults to
+bf16 (repo precedent, lighter) with `--ssm-dtype float32` one flag away.
+Change ONE knob per restart. First start downloads ~63 GB and compiles
+Mamba2 kernels.
 
 ## Contributing recipes
 

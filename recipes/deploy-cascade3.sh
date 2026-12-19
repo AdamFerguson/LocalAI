@@ -54,11 +54,16 @@
 # ---------
 # Default: lmsysorg/sglang:nightly-dev-cu13-20261215-2e64d25d — arm64 +
 # CUDA 13, already proven on the Sparks by the nemotron-decision recipe.
-# Note: the "[Perf] nemotron_h: Precompile Mamba2 prefill kernels" commit
-# (2026-12-15 01:39 UTC) landed ~1.7 h AFTER this pin's commit (2026-12-14
-# 23:59 UTC) — core nemotron_h support is unaffected, but that prefill perf
-# fix is NOT in the pin. When the next cu13 nightly publishes, consider
-# re-pinning via --image / IMAGE. `verify` is the support gate.
+# KNOWN GAP (confirmed 2026-12-19): the "[Perf] nemotron_h: Precompile
+# Mamba2 prefill kernels" commit (4852556f6, PR #51984, 2026-12-15 01:39
+# UTC) landed ~1.7 h AFTER this pin's commit — without it, Mamba2 prefill
+# kernels JIT-compile on demand, which shows up as recurring prefill stalls
+# on variable-length agent prompts. lmsysorg's cu13 nightlies STOPPED at
+# this pin (the rolling dev-cu13 tag carries the identical digest,
+# sha256:04b1f2ec...), so NO published image has the fix: build from source
+# at >= 4852556f6 (arm64, CUDA 13) or wait for the next published tag.
+# Related open bug: #54201 (prefill CUDA-graph replay only at exact capture
+# sizes). `verify` is the support gate.
 #
 # MEMORY & COEXISTENCE (arithmetic from published config, NOT measured)
 # --------------------------------------------------------------------
