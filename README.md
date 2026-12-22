@@ -14,6 +14,7 @@ experiment notes only.
 | `deploy-nemotron-decision.sh` | NVIDIA Nemotron 3.5 Decision 8B (decision model: state + question + options → option probabilities, no text generation) on a DGX Spark via SGLang: BF16 verified-cell default, NVFP4 opt-in, pinned nightly image with the decision stack, `/v1/decisions` verify gate, prefill-ceiling and qwen4-coexistence guidance, LoRA post-training hook. |
 | `deploy-muse-glimmer.sh` | Meta Muse Glimmer 1.5 30B (dense multimodal agentic: text+image+video, 1M+ context) on a DGX Spark via SGLang: NVFP4 + DFlash-2 drafter default (cookbook-verified image pin), BF16 opt-in, `muse` reasoning/tool parsers, replicas-not-TP topology guidance, four-stage `verify` gate. |
 | `deploy-cascade3.sh` | NVIDIA Nemotron-Labs Cascade-3 30B-A3B (hybrid Mamba/MoE agentic-coding model, ~3B active, OpenMDW-1.1) on a DGX Spark via SGLang: BF16-only default (vendor quants don't exist yet — refusal with the math), `nemotron_3` reasoning + `qwen3_coder` tool parsers, cheap-KV/long-context guidance, no-MTP note, tool-call `verify` gate. |
+| `deploy-nemochonk-nano.sh` | Mistral 5 "NemoChonk Nano" 95B-A7B Preview (native MXFP4 MoE, built-in MTP, multimodal, 1M ctx) on a DGX Spark via **vLLM** (the repo's first non-SGLang recipe — SGLang support unmerged): commit-pinned nightly postdating merges #75326+#75682, R595+ driver preflight, GMU 0.75 / 262K verified-cell defaults, MTP on, per-request min_p documented, four-stage `verify` gate incl. an image round-trip. |
 
 ## Makefile
 
@@ -496,6 +497,72 @@ The card recommends a float32 Mamba state cache; this recipe defaults to
 bf16 (repo precedent, lighter) with `--ssm-dtype float32` one flag away.
 Change ONE knob per restart. First start downloads ~63 GB and compiles
 Mamba2 kernels.
+
+## NemoChonk Nano (Mistral 5 Nano Preview) on a DGX Spark
+
+`mistralai/NemoChonk-Nano-95B-A7B-Preview` (2026-12-17): 95.2B total / 6.7B
+active MoE, **native MXFP4** (routed experts MXFP4, dense layers MXFP8),
+Gated-DeltaProduct linear attention interleaved with sparse MQA, 512 experts
+(top-10) + 1 shared, **built-in 3-token MTP head**, 1M context, multimodal
+(text + image in), n4-v6 tokenizer (~262k vocab) with Mistral's consolidated
+`params.json`/`tekken.json` layout. Vendor-reported benchmarks (Artificial
+Analysis, max effort) put it well above this repo's other agentic options:
+Intelligence Index **35.6** (Inkling 2 Small 30.7, Qwen4-35B-A3B 24.7),
+Terminal-Bench 4.1 **32.8** (Qwen4 21.2, Cascade-3 18.5), Cyber Index 64.4.
+
+**Engine: vLLM — this repo's first non-SGLang recipe, and only because the
+evidence says so.** SGLang has NO merged support (PRs #59290/#59465/#60501
+all open as of 2026-12-22); upstream vLLM merged model support (#75326,
+2026-12-18) and DGX-Spark/RTX-Blackwell support (#75682, 2026-12-19), and
+recipes.vllm.ai carries a **tested GB10 cell** (commit ca8a384c54, driver
+620.73.04): text, images, high/max reasoning, streaming, auto + required
+tool calls, JSON-schema output, 229K-token prompts, two concurrent 120K
+prompts, GSM8K 97.4%, KV ~2.2M tokens, context capped at 262,144 because
+1M "leaves too little for the KV cache" at that memory setting. The recipe
+pins `vllm/vllm-openai:nightly-fc695559...` (2026-12-22, arm64 manifest
+confirmed) — postdates both merges.
+
+**Driver prerequisite — read first.** vLLM's CUDA 13.2 wheels need an
+**R595+** driver for their MoE kernels on GB10; DGX OS ships R580. On an old
+driver the failure is `CUDA error: the provided PTX was compiled with an
+unsupported toolchain` (sm120). recipes.vllm.ai tested 620.73.04. The
+recipe's `check_driver` refuses < R595 with these instructions. The R580
+fallback is the community **tonyd2wild** fork recipe (below).
+
+**Memory & topology** (arithmetic + community measurements, not re-derived
+here): stock weights ~59.8 GiB resident (MTP on). `--memfrac 0.75`
+(`--gpu-memory-utilization`) is tonyd2wild's proven Spark value and leaves
+~30 GB of unified memory for the OS. Default `--ctx 262144` is the upstream
+verified cap; `--ctx 1048576` warns — **stock-weight 1M on Spark is
+unproven** (the public 1M passes are tonyd2wild's E32 online-INT4 variant).
+Does NOT fit beside qwen4 @ 0.75 (~92 GB) or cascade3-BF16 (~63 GB) on one
+Spark: dedicated node, or replace. Two Sparks = **replicas**, not TP (it
+fits one node with room; TP2 is only for 80 GB-class cards).
+
+**Sampling (per the card):** temperature 1.0, top_p 1.0, **min_p 0.005 — and
+the server does NOT apply min_p by default: send it with every request**
+(raw JSON field; OpenAI SDKs use `extra_body={"min_p": 0.005}`).
+`reasoning_effort` ∈ low / high (default) / max; thinking cannot be turned
+off. MTP speculative decoding ships in the checkpoint and is on by default
+(3 tokens — measured faster than 4 on GB10); `--no-spec` disables it.
+
+**Community alternatives** (none vendor-verified for this repo):
+- **tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark** — Mistral's vLLM fork +
+  SM121 patches; the only public route with a 1,048,575-token prompt pass on
+  one Spark; E32 online-INT4 variant: 71.5 tok/s 1-user / 90.8 aggregate
+  4-user (MTP3), 5.1–5.4M-token KV pool at GMU 0.75, passes 523K needles —
+  but E32 trades quality (94.53% top-1 agreement vs stock; KL 0.02775), and
+  it needs `--mm-encoder-attn-backend TORCH_SDPA` on driver R580. Stock
+  weights on GB10: 29.3 tok/s 1-user, 51.2 aggregate 4-user.
+- **sojufx** NVFP4 repack (~66.2 GB) — explicitly NOT bit-exact vs stock.
+- **llama.cpp**: arch + MTP PRs merged, official `ggml-org` MXFP4 GGUF
+  (~59.9 GB) — but "not run on a Spark yet"; unverified on GB10.
+
+**Caveats:** 5 days old at writing; the GB10 cell above is
+recipes.vllm.ai's, not re-measured here; active upstream bugfixes
+(e.g. vLLM #76927 FlashInfer tactics hang on B200) may land — re-pin when
+they do. License: Mistral 5 Ecosystem Open-Weight License (modified MIT;
+MaaS businesses or >$1B-revenue orgs need a separate agreement).
 
 ## Contributing recipes
 
