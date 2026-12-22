@@ -59,7 +59,7 @@ check_dry_run "default dry-run (BF16, pinned nightly, multi-agent defaults)" \
   "--context-length 524288" "--max-total-tokens 1048576" "--max-running-requests 16" \
   "--mem-fraction-static 0.75" "--kv-cache-dtype auto" "--mamba-ssm-dtype bfloat16" \
   "--tool-call-parser qwen3_coder" "--reasoning-parser nemotron_3" \
-  "--enable-metrics" "--oom-score-adj -900" "python3 -m sglang.launch_server" \
+  "--enable-metrics" "--oom-score-adj -900" "--enable-cache-report" "python3 -m sglang.launch_server" \
   -- "$ROOT/$RECIPE" up --dry-run
 
 check_dry_run "--memfrac override" "--mem-fraction-static 0.5" \

@@ -60,7 +60,7 @@ check_dry_run "default dry-run (NVFP4+MTP; 0.75 safe, ctx 512K, pool 1M, KV auto
   "--speculative-eagle-topk 1" "--speculative-num-draft-tokens 4" \
   "--context-length 524288" "--max-running-requests 16" \
   "--max-total-tokens 1048576" "--oom-score-adj -900" "--kv-cache-dtype auto" \
-  "--enable-multimodal" \
+  "--enable-multimodal" "--enable-cache-report" \
   -- "$ROOT/$RECIPE" up --dry-run
 
 check_dry_run "--ctx 1048576 opts into the full window" "--context-length 1048576" \

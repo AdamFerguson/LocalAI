@@ -329,6 +329,10 @@ build_server_args() {
   else
     SRV_ARGS+=(--disable-multimodal)
   fi
+  # LiteLLM cache-read counting: SGLang only populates
+  # usage.prompt_tokens_details.cached_tokens with this flag (default off;
+  # gated in the serving usage processor). Server-level arg — model-independent.
+  SRV_ARGS+=(--enable-cache-report)
   (( METRICS )) && SRV_ARGS+=(--enable-metrics)
 
   if [[ "$SPECULATIVE" == "mtp" ]]; then

@@ -263,6 +263,10 @@ build_server_args() {
     --tool-call-parser "$TOOL_PARSER")
   [[ -n "$REASONING_PARSER" ]] && SRV_ARGS+=(--reasoning-parser "$REASONING_PARSER")
   [[ -n "$MAX_TOTAL_TOKENS" ]] && SRV_ARGS+=(--max-total-tokens "$MAX_TOTAL_TOKENS")
+  # LiteLLM cache-read counting: SGLang only populates
+  # usage.prompt_tokens_details.cached_tokens with this flag (default off;
+  # gated in the serving usage processor). Server-level arg — model-independent.
+  SRV_ARGS+=(--enable-cache-report)
   (( METRICS )) && SRV_ARGS+=(--enable-metrics)
   # Explicit return: the (( METRICS )) line above is last and returns 1 when
   # metrics are off — set -e would kill the caller mid-up.

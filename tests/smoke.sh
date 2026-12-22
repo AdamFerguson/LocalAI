@@ -43,6 +43,7 @@ check_dry_run() {
 
 check_dry_run "tuned default (page 16, DSpark, no overlay)" \
   "--page-size 16" "--speculative-algorithm DSPARK" "lmsysorg/sglang:inkling-2-mini" \
+  "--enable-cache-report" \
   -- "$ROOT/$RECIPE" up --dry-run
 
 check_dry_run "agents profile (360K, 0.85, graph bs 16, cap 8)" \

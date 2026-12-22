@@ -16,6 +16,17 @@ experiment notes only.
 | `deploy-cascade3.sh` | NVIDIA Nemotron-Labs Cascade-3 30B-A3B (hybrid Mamba/MoE agentic-coding model, ~3B active, OpenMDW-1.1) on a DGX Spark via SGLang: BF16-only default (vendor quants don't exist yet — refusal with the math), `nemotron_3` reasoning + `qwen3_coder` tool parsers, cheap-KV/long-context guidance, no-MTP note, tool-call `verify` gate. |
 | `deploy-nemochonk-nano.sh` | Mistral 5 "NemoChonk Nano" 95B-A7B Preview (native MXFP4 MoE, built-in MTP, multimodal, 1M ctx) on a DGX Spark via **vLLM** (the repo's first non-SGLang recipe — SGLang support unmerged): commit-pinned nightly postdating merges #75326+#75682, R595+ driver preflight, GMU 0.75 / 262K verified-cell defaults, MTP on, per-request min_p documented, four-stage `verify` gate incl. an image round-trip. |
 
+### Cache reporting (LiteLLM cache-read counting)
+
+All SGLang-based recipes pass `--enable-cache-report`: SGLang only populates
+`usage.prompt_tokens_details.cached_tokens` in its OpenAI-compatible responses
+when this flag is set (default off; gated in the serving usage processor), and
+LiteLLM derives `cache_read_input_tokens` from exactly that field — without it,
+cache reads count as zero. It is a server-level, model-independent argument.
+`deploy-lingsante.sh` is the exception: it serves the REXL3 pack through a
+user-provided EXL3/TabbyAPI `SERVE_CMD`, not SGLang, so the flag does not apply
+there.
+
 ## Makefile
 
 The root `Makefile` is generated from a single pattern per verb — the shared

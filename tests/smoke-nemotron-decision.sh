@@ -55,7 +55,7 @@ check_dry_run "default dry-run (BF16 verified cell, auto sizing)" \
   "--name nemotron-decision" "lmsysorg/sglang:nightly-dev-cu13-20261215-2e64d25d" \
   "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16" "--served-model-name nemotron-decision" \
   "--tp 1" "--host 0.0.0.0" "--port 30000" "--enable-metrics" \
-  "python3 -m sglang.launch_server" "--oom-score-adj -900" \
+  "python3 -m sglang.launch_server" "--oom-score-adj -900" "--enable-cache-report" \
   -- "$ROOT/$RECIPE" up --dry-run
 
 check_absent "default passes no --mem-fraction-static (keeps the 128K prefill ceiling)" \

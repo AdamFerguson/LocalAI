@@ -324,6 +324,10 @@ build_server_args() {
   # Vision tower on by default; --text-only adds --language-model-only (the
   # cookbook's flag — SGLang then rejects image/video requests).
   (( MULTIMODAL )) || SRV_ARGS+=(--language-model-only)
+  # LiteLLM cache-read counting: SGLang only populates
+  # usage.prompt_tokens_details.cached_tokens with this flag (default off;
+  # gated in the serving usage processor). Server-level arg — model-independent.
+  SRV_ARGS+=(--enable-cache-report)
   (( METRICS )) && SRV_ARGS+=(--enable-metrics)
   # Explicit: the (( METRICS )) line above is the function's last command and
   # returns 1 when metrics are off — set -e would kill the caller mid-up.

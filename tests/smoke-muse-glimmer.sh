@@ -64,7 +64,7 @@ check_dry_run "default dry-run (NVFP4 + DFlash-2; verified Spark cell + stabilit
   "--tp 1" \
   "--context-length 262144" "--max-running-requests 16" \
   "--max-total-tokens 1048576" "--oom-score-adj -900" \
-  "--mem-fraction-static 0.80" \
+  "--mem-fraction-static 0.80" "--enable-cache-report" \
   -- "$ROOT/$RECIPE" up --dry-run
 
 check_absent "default keeps the vision tower on (no --language-model-only)" \
