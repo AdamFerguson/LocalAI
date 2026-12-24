@@ -9,12 +9,12 @@
 #   stop-<recipe>        stop and remove the container
 #   diag-<recipe>        full picture: container, logs, pool
 #   pool-<recipe>        print the engine-reported context / KV pool
-# Recipes: inkling (measured defaults), lingsante, qwen4, nemotron-decision, muse-glimmer, cascade3, nemochonk-nano.
+# Recipes: inkling (measured defaults), lingsante, qwen4, nemotron-decision, muse-glimmer, cascade3, nemochonk-nano, colab (Google Colab cloud GPU).
 # ARGS is forwarded: make up-qwen4 ARGS="--wait 120"
 #
 # Inkling special profiles stay explicit below.
 
-RECIPES := inkling lingsante qwen4 nemotron-decision muse-glimmer cascade3 nemochonk-nano
+RECIPES := inkling lingsante qwen4 nemotron-decision muse-glimmer cascade3 nemochonk-nano colab
 
 # ── generic lifecycle targets (pattern rules) ─────────────────────
 .PHONY: up-% dry-run-% status-% verify-% logs-% stop-% diag-% pool-%
@@ -79,6 +79,7 @@ test: ## run the hermetic smoke suites (no GPU needed)
 	bash tests/smoke-muse-glimmer.sh
 	bash tests/smoke-cascade3.sh
 	bash tests/smoke-nemochonk-nano.sh
+	bash tests/smoke-colab.sh
 
 help: ## list available targets
 	@echo "Generic recipe targets (one per recipe: $(RECIPES)):"; \

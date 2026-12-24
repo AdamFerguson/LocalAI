@@ -15,6 +15,7 @@ experiment notes only.
 | `deploy-muse-glimmer.sh` | Meta Muse Glimmer 1.5 30B (dense multimodal agentic: text+image+video, 1M+ context) on a DGX Spark via SGLang: NVFP4 + DFlash-2 drafter default (cookbook-verified image pin), BF16 opt-in, `muse` reasoning/tool parsers, replicas-not-TP topology guidance, four-stage `verify` gate. |
 | `deploy-cascade3.sh` | NVIDIA Nemotron-Labs Cascade-3 30B-A3B (hybrid Mamba/MoE agentic-coding model, ~3B active, OpenMDW-1.1) on a DGX Spark via SGLang: BF16-only default (vendor quants don't exist yet — refusal with the math), `nemotron_3` reasoning + `qwen3_coder` tool parsers, cheap-KV/long-context guidance, no-MTP note, tool-call `verify` gate. |
 | `deploy-nemochonk-nano.sh` | Mistral 5 "NemoChonk Nano" 95B-A7B Preview (native MXFP4 MoE, built-in MTP, multimodal, 1M ctx) on a DGX Spark via **vLLM** (the repo's first non-SGLang recipe — SGLang support unmerged): commit-pinned nightly postdating merges #75326+#75682, R595+ driver preflight, GMU 0.75 / 262K verified-cell defaults, MTP on, per-request min_p documented, four-stage `verify` gate incl. an image round-trip. |
+| `deploy-colab.sh` | Serve any open-weight model on a rented **Google Colab GPU** (the repo's first cloud recipe): headless runtime provisioning via the official google-colab-cli, configurable GPU (T4/L4/G4/H100/A100) and model, vLLM OpenAI-compatible server, SSH tunnel to localhost, compute-unit-aware. Host-side auth only — no credentials in the repo. |
 
 ### Cache reporting (LiteLLM cache-read counting)
 
@@ -574,6 +575,63 @@ recipes.vllm.ai's, not re-measured here; active upstream bugfixes
 (e.g. vLLM #76927 FlashInfer tactics hang on B200) may land — re-pin when
 they do. License: Mistral 5 Ecosystem Open-Weight License (modified MIT;
 MaaS businesses or >$1B-revenue orgs need a separate agreement).
+
+## Google Colab GPU runtime (cloud — the first non-Spark recipe)
+
+`recipes/deploy-colab.sh` rents an ephemeral **Google Colab GPU** and serves an
+open-weight model on it with vLLM (OpenAI-compatible API) — headless, from the
+terminal, via the official `google-colab-cli`. Model and GPU are configurable;
+everything credential-shaped stays on the host machine (the CLI's OAuth token
+cache / ADC / OAuth client config file) — the repo holds commands, never
+secrets.
+
+```bash
+make up-colab                                          # G4 (RTX PRO 6000, 96 GB) + Qwen/Qwen3-32B
+make up-colab ARGS="--gpu H100 --ctx 65536"
+make up-colab ARGS="--gpu L4 --model Qwen/Qwen3-8B --forward"  # + SSH tunnel to :8000
+make verify-colab                                      # 4-stage gate: GPU, served name, completion, billing
+make down-colab                                        # stop the session — halts billing
+```
+
+**One-time host setup** (none of it lives in the repo):
+
+1. `uv tool install google-colab-cli` (Linux/macOS only).
+2. Auth — pick one: the CLI's OAuth2 browser flow on first use (token caches
+   host-side); or ADC — `gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory`
+   plus `export COLAB_AUTH=*** or
+   `export COLAB_OAUTH_CONFIG=/path/to/public-client.json`.
+3. An ed25519 or ecdsa SSH key in `~/.ssh` — Colab's SSH bridge rejects
+   ssh-rsa — or `export COLAB_SSH_KEY=/path/to/key`.
+
+**The plan math.** Google AI Ultra 5x ($99.99/mo) bundles 2,000 Colab compute
+units/mo (90-day rollover, FIFO) + $40/mo Google Cloud credits; AI Pro
+($19.99) bundles 200; standalone Colab Pro+ ($49.99) 500. Burn rates
+(community-measured, Flavio Copes 2026-12; Google adjusts them over time):
+
+| GPU (Colab name) | VRAM | CU/hr | hours per 2,000 CU |
+|---|---|---|---|
+| T4 | 16 GB | ~1.5–2.0 | ~1,000–1,300 |
+| L4 | 24 GB | ~3.0–4.8 | ~415–665 |
+| G4 = RTX PRO 6000 | 96 GB | ~9–11 | ~180–220 |
+| A100 | 40/80 GB | ~10.5–15 | ~130–190 |
+| H100 | 80 GB | ~18 | ~110 |
+
+**Caveats that bite:** 24 h max session, and idle VMs keep billing until the
+cap or `down` (background execution survives closing the laptop — that is a
+billing feature, not a free lunch); `/content` is ephemeral, so a recycled VM
+re-downloads weights (`--drive-cache` keeps the HF cache on Google Drive
+across sessions); G4/H100 come from a shared pool — a peak-demand
+`FAILED_PRECONDITION` from `colab new` is normal, retry or pick another GPU;
+google-colab-cli 0.8.1 lists T4/L4/G4/H100/A100 only — H200 appears in some
+Colab UIs but not the CLI yet (unknown `--gpu` values pass through with a
+warning; the CLI/API is authoritative); Colab's ToS bans reselling API access
+or hosting public endpoints from these VMs even on paid tiers — private use
+only.
+
+**Provenance:** the command sequence follows the official google-colab-cli
+README (v0.8.1, 2026-12) and the Colab v1beta API docs (runtimes.create /
+`--proxy-mode` bridge). Not yet exercised against a live runtime at commit
+time — the first `up` is the verification, and `verify` is the gate.
 
 ## Contributing recipes
 
