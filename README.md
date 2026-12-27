@@ -15,6 +15,7 @@ experiment notes only.
 | `deploy-muse-glimmer.sh` | Meta Muse Glimmer 1.5 30B (dense multimodal agentic: text+image+video, 1M+ context) on a DGX Spark via SGLang: NVFP4 + DFlash-2 drafter default (cookbook-verified image pin), BF16 opt-in, `muse` reasoning/tool parsers, replicas-not-TP topology guidance, four-stage `verify` gate. |
 | `deploy-cascade3.sh` | NVIDIA Nemotron-Labs Cascade-3 30B-A3B (hybrid Mamba/MoE agentic-coding model, ~3B active, OpenMDW-1.1) on a DGX Spark via SGLang: BF16-only default (vendor quants don't exist yet — refusal with the math), `nemotron_3` reasoning + `qwen3_coder` tool parsers, cheap-KV/long-context guidance, no-MTP note, tool-call `verify` gate. |
 | `deploy-nemochonk-nano.sh` | Mistral 5 "NemoChonk Nano" 95B-A7B Preview (native MXFP4 MoE, built-in MTP, multimodal, 1M ctx) on a DGX Spark via **vLLM** (the repo's first non-SGLang recipe — SGLang support unmerged): commit-pinned nightly postdating merges #75326+#75682, R595+ driver preflight, GMU 0.75 / 262K verified-cell defaults, MTP on, per-request min_p documented, four-stage `verify` gate incl. an image round-trip. |
+| `deploy-nemochonk-engine.sh` | Mistral 5 "NemoChonk Nano" 95B-A7B Preview on a DGX Spark via **MiaAI-Lab `nemochonk-engine`** (bare-metal C++/CUDA built from scratch for the model, tag `v1.04` pin — no docker/vLLM, local `sm_121a` build so it runs on R580 drivers where the vLLM recipe refuses): lossless MXFP8 default, verified cell 524K×8 slots (~87 GiB resident, 72 tok/s ×1 / 281 agg ×8), test-suite gate before launch, native `cached_tokens` reporting for LiteLLM, four-stage `verify`. |
 | `deploy-colab.sh` | Serve any open-weight model on a rented **Google Colab GPU** (the repo's first cloud recipe): headless runtime provisioning via the official google-colab-cli, configurable GPU (T4/L4/G4/H100/A100) and model, vLLM OpenAI-compatible server, SSH tunnel to localhost, compute-unit-aware. Host-side auth only — no credentials in the repo. |
 
 ### Cache reporting (LiteLLM cache-read counting)
@@ -576,6 +577,32 @@ recipes.vllm.ai's, not re-measured here; active upstream bugfixes
 they do. License: Mistral 5 Ecosystem Open-Weight License (modified MIT;
 MaaS businesses or >$1B-revenue orgs need a separate agreement).
 
+### Native engine route — `nemochonk-engine` (recommended on R580 drivers)
+
+[`deploy-nemochonk-engine.sh`](recipes/deploy-nemochonk-engine.sh) serves the
+same model through MiaAI-Lab's **nemochonk-engine** — a bare-metal
+C++17/CUDA-13 engine built from scratch for NemoChonk Nano (pinned tag
+`v1.04`), compiled locally as an `sm_121a` fatbin. No docker, no vLLM/SGLang:
+because it builds its own SASS, **the R595+ driver wall that blocks the vLLM
+recipe above does not apply** (R580+ suffices — the CUDA 13 floor). The
+author's GB10-verified cell (self-reported, not re-measured here): decode ×1
+**72.3 tok/s, TTFT 47 ms**; ×8 **281.4 tok/s aggregate**; prefill ~3.4–3.5K
+tok/s sustained 32K→256K; 256K needle PASS; **86.79 GiB resident** at the
+verified cell (ctx 524288 × slots 8 — lossless MXFP8 weights 55.18 GiB +
+shared paged-FP8 KV pool of 4.19M tokens); cold start 17m10s; 33/33 kernel
+suites. `up` runs their test suites as a gate before launch; `verify` is the
+four-stage gate (health+served name, reasoning completion with per-request
+min_p, sampler-enforced tool-call round-trip, soft image stage). Prefix
+caching is ON by default and OpenAI usage reports `cached_tokens` natively —
+LiteLLM cache-read counting works here with **no flag**. v1.04 adds an
+Anthropic-compatible `/v1/messages` (with `cache_read_input_tokens`), OpenAI
+`stop` sequences, and **thinking-off direct answers** (`reasoning_effort:
+"none"`). The engine is **single-GPU only** (TP/EP out of scope): one Spark =
+one instance; two Sparks = two replicas behind LiteLLM. `--slots` goes to 32
+(partial-spec drafting caps at 28); `--ctx 1048576` is kernel-verified but
+off the runtime cell. Caveats: v1.04 is days old, ~10 stars, from-scratch
+CUDA with no community audit yet; keyless bind by default — set `API_KEY`
+before exposing beyond localhost.
 ## Google Colab GPU runtime (cloud — the first non-Spark recipe)
 
 `recipes/deploy-colab.sh` rents an ephemeral **Google Colab GPU** and serves an
