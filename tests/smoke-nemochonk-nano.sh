@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Hermetic smoke test for recipes/deploy-nemochonk-nano.sh — no docker, no
-# network, no GPU.
+# Hermetic smoke test for recipes/deploy-nemochonk-nano.sh — no git, no
+# nvcc, no GPU, no network, no clone. The recipe's --dry-run prints its plan
+# and touches nothing, which is what these assertions pin.
 # Layers:
 #   1. bash -n syntax check
-#   2. dry-run assertions (pinned image, model, served name, mistral
-#      tokenizer/parsers, MTP spec-config, GMU/ctx/seqs/batched-tokens
-#      defaults, port, metrics toggle, privileged+host-network run args)
-#   3. override behavior (--ctx, --no-spec, --memfrac, --max-seqs)
-#   4. refusal guard (unknown flag)
+#   2. dry-run assertions (pinned repo+ref, build/test/launch steps, env plan)
+#   3. override behavior (--slots, --ctx, --quant, --port, --mtp-steps,
+#      --no-tests, --no-build, --env passthrough, --repo-dir, --wait)
+#   4. refusal guards (unknown flag, --slots > 32, bad --quant, unknown cmd)
 #   5. Makefile wiring (RECIPES + test target)
 # Exit code is non-zero if any check fails.
 set -uo pipefail
@@ -22,7 +22,7 @@ fail() { echo "  FAIL  $1"; FAILURES=$((FAILURES+1)); }
 # --- 1. syntax ----------------------------------------------------------------
 if bash -n "$ROOT/$RECIPE"; then pass "bash -n recipes/deploy-nemochonk-nano.sh"; else fail "bash -n recipes/deploy-nemochonk-nano.sh"; fi
 
-# --- 2. dry-run assertions ----------------------------------------------------
+# --- helpers ------------------------------------------------------------------
 check_dry_run() {
   local name="$1"; shift
   local needles=()
@@ -35,7 +35,7 @@ check_dry_run() {
   local needle
   for needle in "${needles[@]}"; do
     if [[ "$output" != *"$needle"* ]]; then
-      fail "$name: output missing '$needle' (got: $output)"; return
+      fail "$name: output missing '$needle' (got: ${output:0:400})"; return
     fi
   done
   pass "$name"
@@ -49,37 +49,11 @@ check_absent() {
     fail "$name: command exited non-zero ($output)"; return
   fi
   if [[ "$output" == *"$absent"* ]]; then
-    fail "$name: output should not contain '$absent' (got: $output)"; return
+    fail "$name: output should not contain '$absent' (got: ${output:0:400})"; return
   fi
   pass "$name"
 }
 
-check_dry_run "default dry-run (stock checkpoint, pinned nightly, verified-cell defaults)" \
-  "--name nemochonk-nano" "vllm/vllm-openai:nightly-fc6955592016cc3ab267446c9613936ef35e7823" \
-  "mistralai/NemoChonk-Nano-95B-A7B-Preview" "--served-model-name nemochonk-nano" \
-  "--tokenizer-mode mistral" "--reasoning-parser mistral" "--tool-call-parser mistral" \
-  "--enable-auto-tool-choice" "--tensor-parallel-size 1" "--host 0.0.0.0" "--port 30000" \
-  "--gpu-memory-utilization 0.75" "--max-model-len 262144" "--max-num-seqs 256" \
-  "--max-num-batched-tokens 8192" "--speculative-config" "mtp" "num_speculative_tokens" \
-  "--enable-metrics" "--oom-score-adj -900" "--privileged" "--network host" \
-  -- "$ROOT/$RECIPE" up --dry-run
-
-check_dry_run "--ctx 1048576 opt-in (warns)" "--max-model-len 1048576" "UNPROVEN" \
-  -- "$ROOT/$RECIPE" up --ctx 1048576 --dry-run
-
-check_absent "--no-spec drops the MTP speculative-config" "--speculative-config" \
-  -- "$ROOT/$RECIPE" up --no-spec --dry-run
-
-check_dry_run "--memfrac override (gpu-memory-utilization)" "--gpu-memory-utilization 0.85" \
-  -- "$ROOT/$RECIPE" up --memfrac 0.85 --dry-run
-
-check_dry_run "--max-seqs + --batched-tokens overrides" "--max-num-seqs 32" "--max-num-batched-tokens 4096" \
-  -- "$ROOT/$RECIPE" up --max-seqs 32 --batched-tokens 4096 --dry-run
-
-check_absent "--no-metrics drops the metrics flag" "--enable-metrics" \
-  -- "$ROOT/$RECIPE" up --no-metrics --dry-run
-
-# --- 3. refusal guards ---------------------------------------------------------
 expect_fail() {
   local name="$1" needle="$2"; shift 2
   local output
@@ -87,12 +61,78 @@ expect_fail() {
     fail "$name: command should have exited non-zero"; return
   fi
   if [[ "$output" == *"$needle"* ]]; then pass "$name"; else
-    fail "$name: error message missing '$needle' (got: $output)"; return
+    fail "$name: error message missing '$needle' (got: ${output:0:400})"; return
   fi
 }
 
+# --- 2. default dry-run -------------------------------------------------------
+check_dry_run "default dry-run (v1.04 pin, native build, verified-cell env)" \
+  "github.com/MiaAI-Lab/NemoChonk-Nano-Mistral-5-Nano-DGX-RTX-Spark.git" \
+  "v1.04" "nemochonk-engine" \
+  "TARGET=spark" "33 kernel suites" \
+  "./start.sh" \
+  "PORT=8888" "MAX_SEQ_LEN=524288" "MAX_SLOTS=8" \
+  "GDP_QUANT=mxfp8" "TRUNK_QUANT=mxfp8" "LM_HEAD_QUANT=mxfp8" \
+  "MTP_STEPS=3" "HTTP_WORKERS=4" "ENGINE_TIMEOUT=1800" "SMOKE_TEST=1" \
+  "mistral-common[opencv]" \
+  "nvcc" "R580" "compute_cap" \
+  -- "$ROOT/$RECIPE" up --dry-run
+
+check_dry_run "--slots 16 (concurrency knob)" "MAX_SLOTS=16" \
+  -- "$ROOT/$RECIPE" up --slots 16 --dry-run
+
+check_dry_run "--ctx 1048576 (1M opt-in, warns)" "MAX_SEQ_LEN=1048576" "kernel-verified" \
+  -- "$ROOT/$RECIPE" up --ctx 1048576 --dry-run
+
+check_dry_run "--quant mxfp4 (dual-weight decode; lm_head forced mxfp8)" \
+  "GDP_QUANT=mxfp4" "TRUNK_QUANT=mxfp4" "LM_HEAD_QUANT=mxfp8" \
+  -- "$ROOT/$RECIPE" up --quant mxfp4 --dry-run
+
+check_dry_run "--quant bf16" "GDP_QUANT=bf16" "TRUNK_QUANT=bf16" \
+  -- "$ROOT/$RECIPE" up --quant bf16 --dry-run
+
+check_dry_run "--port/--host/--model-name overrides" "PORT=9999" "HOST=127.0.0.1" "MODEL_NAME=custom-name" \
+  -- "$ROOT/$RECIPE" up --port 9999 --host 127.0.0.1 --model-name custom-name --dry-run
+
+check_absent "loopback host suppresses the keyless warning" "keyless" \
+  -- "$ROOT/$RECIPE" up --host 127.0.0.1 --dry-run
+
+check_dry_run "--mtp-steps 0 (MTP + PCA sidecar off)" "MTP_STEPS=0" \
+  -- "$ROOT/$RECIPE" up --mtp-steps 0 --dry-run
+
+check_absent "--no-tests drops the test gate" "33 kernel suites" \
+  -- "$ROOT/$RECIPE" up --no-tests --dry-run
+
+check_absent "--no-build drops the build step" "TARGET=spark" \
+  -- "$ROOT/$RECIPE" up --no-build --dry-run
+
+check_dry_run "--env passthrough reaches the plan" "NC_KV_POOL_PAGES=32768" \
+  -- "$ROOT/$RECIPE" up --env NC_KV_POOL_PAGES=32768 --dry-run
+
+check_dry_run "--repo-dir + --wait overrides" "/opt/nc-engine" "ENGINE_TIMEOUT=2400" \
+  -- "$ROOT/$RECIPE" up --repo-dir /opt/nc-engine --wait 2400 --dry-run
+
+# --- 3. refusal guards ---------------------------------------------------------
 expect_fail "unknown flag refused" "unknown flag" \
   "$ROOT/$RECIPE" up --bogus-flag --dry-run
+
+expect_fail "--slots 33 refused (R<=32 continuous batching)" "R=32" \
+  "$ROOT/$RECIPE" up --slots 33 --dry-run
+
+expect_fail "--slots 0 refused" "1..32" \
+  "$ROOT/$RECIPE" up --slots 0 --dry-run
+
+expect_fail "bad --quant refused" "bf16 | mxfp8" \
+  "$ROOT/$RECIPE" up --quant int4 --dry-run
+
+expect_fail "bad --lm-head-quant refused (no mxfp4 lm_head)" "bf16 | mxfp8" \
+  "$ROOT/$RECIPE" up --lm-head-quant mxfp4 --dry-run
+
+expect_fail "bad --mtp-steps refused" "0..8" \
+  "$ROOT/$RECIPE" up --mtp-steps 99 --dry-run
+
+expect_fail "unknown command refused" "unknown command" \
+  "$ROOT/$RECIPE" bogus-cmd
 
 # --- 4. Makefile wiring --------------------------------------------------------
 if grep -qE '^RECIPES .*nemochonk-nano' "$ROOT/Makefile"; then

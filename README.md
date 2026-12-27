@@ -14,8 +14,7 @@ experiment notes only.
 | `deploy-nemotron-decision.sh` | NVIDIA Nemotron 3.5 Decision 8B (decision model: state + question + options → option probabilities, no text generation) on a DGX Spark via SGLang: BF16 verified-cell default, NVFP4 opt-in, pinned nightly image with the decision stack, `/v1/decisions` verify gate, prefill-ceiling and qwen4-coexistence guidance, LoRA post-training hook. |
 | `deploy-muse-glimmer.sh` | Meta Muse Glimmer 1.5 30B (dense multimodal agentic: text+image+video, 1M+ context) on a DGX Spark via SGLang: NVFP4 + DFlash-2 drafter default (cookbook-verified image pin), BF16 opt-in, `muse` reasoning/tool parsers, replicas-not-TP topology guidance, four-stage `verify` gate. |
 | `deploy-cascade3.sh` | NVIDIA Nemotron-Labs Cascade-3 30B-A3B (hybrid Mamba/MoE agentic-coding model, ~3B active, OpenMDW-1.1) on a DGX Spark via SGLang: BF16-only default (vendor quants don't exist yet — refusal with the math), `nemotron_3` reasoning + `qwen3_coder` tool parsers, cheap-KV/long-context guidance, no-MTP note, tool-call `verify` gate. |
-| `deploy-nemochonk-nano.sh` | Mistral 5 "NemoChonk Nano" 95B-A7B Preview (native MXFP4 MoE, built-in MTP, multimodal, 1M ctx) on a DGX Spark via **vLLM** (the repo's first non-SGLang recipe — SGLang support unmerged): commit-pinned nightly postdating merges #75326+#75682, R595+ driver preflight, GMU 0.75 / 262K verified-cell defaults, MTP on, per-request min_p documented, four-stage `verify` gate incl. an image round-trip. |
-| `deploy-nemochonk-engine.sh` | Mistral 5 "NemoChonk Nano" 95B-A7B Preview on a DGX Spark via **MiaAI-Lab `nemochonk-engine`** (bare-metal C++/CUDA built from scratch for the model, tag `v1.04` pin — no docker/vLLM, local `sm_121a` build so it runs on R580 drivers where the vLLM recipe refuses): lossless MXFP8 default, verified cell 524K×8 slots (~87 GiB resident, 72 tok/s ×1 / 281 agg ×8), test-suite gate before launch, native `cached_tokens` reporting for LiteLLM, four-stage `verify`. |
+| `deploy-nemochonk-nano.sh` | Mistral 5 "NemoChonk Nano" 95B-A7B Preview on a DGX Spark via **MiaAI-Lab `nemochonk-engine`** (bare-metal C++/CUDA built from scratch for the model, tag `v1.04` pin — no docker/vLLM; the local `sm_121a` build runs on R580 drivers where upstream vLLM needs R595+): lossless MXFP8 default, verified cell 524K×8 slots (~87 GiB resident, 72 tok/s ×1 / 281 agg ×8), test-suite gate before launch, native `cached_tokens` reporting for LiteLLM, four-stage `verify`. |
 | `deploy-colab.sh` | Serve any open-weight model on a rented **Google Colab GPU** (the repo's first cloud recipe): headless runtime provisioning via the official google-colab-cli, configurable GPU (T4/L4/G4/H100/A100) and model, vLLM OpenAI-compatible server, SSH tunnel to localhost, compute-unit-aware. Host-side auth only — no credentials in the repo. |
 
 ### Cache reporting (LiteLLM cache-read counting)
@@ -514,50 +513,66 @@ Mamba2 kernels.
 ## NemoChonk Nano (Mistral 5 Nano Preview) on a DGX Spark
 
 `mistralai/NemoChonk-Nano-95B-A7B-Preview` (2026-12-17): 95.2B total / 6.7B
-active MoE, **native MXFP4** (routed experts MXFP4, dense layers MXFP8),
-Gated-DeltaProduct linear attention interleaved with sparse MQA, 512 experts
-(top-10) + 1 shared, **built-in 3-token MTP head**, 1M context, multimodal
-(text + image in), n4-v6 tokenizer (~262k vocab) with Mistral's consolidated
-`params.json`/`tekken.json` layout. Vendor-reported benchmarks (Artificial
-Analysis, max effort) put it well above this repo's other agentic options:
-Intelligence Index **35.6** (Inkling 2 Small 30.7, Qwen4-35B-A3B 24.7),
-Terminal-Bench 4.1 **32.8** (Qwen4 21.2, Cascade-3 18.5), Cyber Index 64.4.
+active MoE, **native MXFP4** checkpoint (routed experts MXFP4, dense layers
+MXFP8), Gated-DeltaProduct linear attention interleaved with sparse MQA, 512
+experts (top-10) + 1 shared, **built-in 3-token MTP head**, 1M-token config
+context, multimodal (text + image in), n4-v6 Tekken tokenizer (~262k vocab)
+with Mistral's consolidated `params.json`/`tekken.json` layout.
+Vendor-reported benchmarks (Artificial Analysis, max effort) put it well
+above this repo's other agentic options: Intelligence Index **35.6**
+(Inkling 2 Small 30.7, Qwen4-35B-A3B 24.7), Terminal-Bench 4.1 **32.8**
+(Qwen4 21.2, Cascade-3 18.5), Cyber Index 64.4.
 
-**Engine: vLLM — this repo's first non-SGLang recipe, and only because the
-evidence says so.** SGLang has NO merged support (PRs #59290/#59465/#60501
-all open as of 2026-12-22); upstream vLLM merged model support (#75326,
-2026-12-18) and DGX-Spark/RTX-Blackwell support (#75682, 2026-12-19), and
-recipes.vllm.ai carries a **tested GB10 cell** (commit ca8a384c54, driver
-620.73.04): text, images, high/max reasoning, streaming, auto + required
-tool calls, JSON-schema output, 229K-token prompts, two concurrent 120K
-prompts, GSM8K 97.4%, KV ~2.2M tokens, context capped at 262,144 because
-1M "leaves too little for the KV cache" at that memory setting. The recipe
-pins `vllm/vllm-openai:nightly-fc695559...` (2026-12-22, arm64 manifest
-confirmed) — postdates both merges.
+**Engine: MiaAI-Lab `nemochonk-engine`** — a bare-metal C++17/CUDA-13 engine
+built FROM SCRATCH for this model (tag `v1.04` pin), compiled locally as an
+`sm_121a` fatbin. No docker, no vLLM/SGLang. Why not the frameworks: SGLang
+has no merged support (PRs #59290/#59465/#60501 open as of 2026-12-22);
+upstream vLLM merged the model (#75326) and Spark support (#75682), and
+recipes.vllm.ai carries a tested GB10 cell — but vLLM's CUDA 13.2 wheels
+need **R595+** drivers for their GB10 MoE kernels (failure: `CUDA error: the
+provided PTX was compiled with an unsupported toolchain`, sm120) and DGX OS
+ships R580, so that route is not viable on these boxes; this repo's earlier
+vLLM-based recipe was removed for exactly that reason. The engine's local
+SASS build has **no R595 wall** (R580+ suffices — the CUDA 13 floor). The
+author's GB10 cell (self-reported, not re-measured here): decode ×1
+**72.3 tok/s, TTFT 47 ms**; ×8 **281.4 tok/s aggregate**; prefill ~3.4–3.5K
+tok/s sustained 32K→256K (256K needle PASS; Track-B prefill auto-enables on
+compute_cap 12.1); **86.79 GiB resident** at the verified cell (ctx 524288 ×
+slots 8 — lossless MXFP8 weights 55.18 GiB + shared paged-FP8 KV pool of
+4.19M tokens + BF16 shadows 5.95 GiB); cold start 17m10s; 33/33 kernel
+suites. `up` runs their test suites as a gate before launch; `verify` is the
+four-stage gate (health + served name, reasoning completion with per-request
+min_p, sampler-enforced tool-call round-trip, soft image stage).
 
-**Driver prerequisite — read first.** vLLM's CUDA 13.2 wheels need an
-**R595+** driver for their MoE kernels on GB10; DGX OS ships R580. On an old
-driver the failure is `CUDA error: the provided PTX was compiled with an
-unsupported toolchain` (sm120). recipes.vllm.ai tested 620.73.04. The
-recipe's `check_driver` refuses < R595 with these instructions. The R580
-fallback is the community **tonyd2wild** fork recipe (below).
+**Prereqs the recipe preflights:** `nvcc` CUDA ≥13 on the Spark (DGX OS often
+ships the runtime only), driver ≥R580, ≤15 GiB already in use on the GPU
+(~87 GiB resident — one engine per Spark, full stop), ~70 GiB disk (their
+downloader has a low-RAM guard; `start.sh` auto-downloads the ~59 GiB
+checkpoint when incomplete). Keyless bind by default — set `API_KEY` in the
+environment before exposing beyond localhost.
 
-**Memory & topology** (arithmetic + community measurements, not re-derived
-here): stock weights ~59.8 GiB resident (MTP on). `--memfrac 0.75`
-(`--gpu-memory-utilization`) is tonyd2wild's proven Spark value and leaves
-~30 GB of unified memory for the OS. Default `--ctx 262144` is the upstream
-verified cap; `--ctx 1048576` warns — **stock-weight 1M on Spark is
-unproven** (the public 1M passes are tonyd2wild's E32 online-INT4 variant).
-Does NOT fit beside qwen4 @ 0.75 (~92 GB) or cascade3-BF16 (~63 GB) on one
-Spark: dedicated node, or replace. Two Sparks = **replicas**, not TP (it
-fits one node with room; TP2 is only for 80 GB-class cards).
+**Concurrency & context (the agentic-session math):** slots cap how many
+sessions run at once (default 8 = the verified aggregate cell; `--slots` to
+32, partial-spec drafting caps at 28); the shared paged KV pool caps total
+context tokens across sessions (4.19M at defaults — eight 512K sessions, or
+many shorter ones). `--ctx 1048576` is kernel-verified but off the runtime
+cell — watch `pool` and unified-memory pressure. Prefix caching is ON by
+default (v1.04, `NC_DIRECT_PREFIX_CACHE=1`) and OpenAI usage reports
+`prompt_tokens_details.cached_tokens` natively — LiteLLM cache-read counting
+works with **no flag**; the Anthropic-compatible `/v1/messages` endpoint
+reports `cache_read_input_tokens`. v1.03/v1.04 also add sampler-enforced
+`tool_choice` (invalid tool JSON → HTTP 502), OpenAI `stop` sequences, and
+**thinking-off direct answers** (`reasoning_effort: "none"`). The engine is
+**single-GPU only** (TP/EP out of scope): one Spark = one instance; **two
+Sparks = two replicas behind LiteLLM**.
 
-**Sampling (per the card):** temperature 1.0, top_p 1.0, **min_p 0.005 — and
-the server does NOT apply min_p by default: send it with every request**
-(raw JSON field; OpenAI SDKs use `extra_body={"min_p": 0.005}`).
-`reasoning_effort` ∈ low / high (default) / max; thinking cannot be turned
-off. MTP speculative decoding ships in the checkpoint and is on by default
-(3 tokens — measured faster than 4 on GB10); `--no-spec` disables it.
+**Sampling:** temperature 1.0, top_p 1.0, **min_p 0.005 per request** (raw
+JSON field; OpenAI SDKs use `extra_body={"min_p": 0.005}`). `reasoning_effort`
+∈ low / high (default) / max — plus "none" since v1.04. Server-side knobs
+via `--env`: `NC_DEFAULT_REASONING_EFFORT`, `NC_THINKING_BUDGET`,
+`NC_DEFAULT_MAX_TOKENS`, `NC_MAX_OUTPUT_TOKENS`. MTP=3 on by default
+(measured faster than 4 on GB10); `--mtp-steps 0` disables it (and the
+PCA-256 draft-head sidecar).
 
 **Community alternatives** (none vendor-verified for this repo):
 - **tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark** — Mistral's vLLM fork +
@@ -571,38 +586,15 @@ off. MTP speculative decoding ships in the checkpoint and is on by default
 - **llama.cpp**: arch + MTP PRs merged, official `ggml-org` MXFP4 GGUF
   (~59.9 GB) — but "not run on a Spark yet"; unverified on GB10.
 
-**Caveats:** 5 days old at writing; the GB10 cell above is
-recipes.vllm.ai's, not re-measured here; active upstream bugfixes
-(e.g. vLLM #76927 FlashInfer tactics hang on B200) may land — re-pin when
-they do. License: Mistral 5 Ecosystem Open-Weight License (modified MIT;
-MaaS businesses or >$1B-revenue orgs need a separate agreement).
+**Caveats:** v1.04 is days old (~10 stars); the GB10 numbers above are the
+author's self-reported sparkDash/kernel-suite measurements, not re-measured
+here; from-scratch CUDA with no community audit yet; 17-minute cold starts
+are normal (quantization + W2 repack). This recipe has not been exercised
+against live hardware from this repo — the gates are the test suite at `up`
+and `verify` after. License: Mistral 5 Ecosystem Open-Weight License
+(modified MIT; MaaS businesses or >$1B-revenue orgs need a separate
+agreement); engine code Apache-2.0.
 
-### Native engine route — `nemochonk-engine` (recommended on R580 drivers)
-
-[`deploy-nemochonk-engine.sh`](recipes/deploy-nemochonk-engine.sh) serves the
-same model through MiaAI-Lab's **nemochonk-engine** — a bare-metal
-C++17/CUDA-13 engine built from scratch for NemoChonk Nano (pinned tag
-`v1.04`), compiled locally as an `sm_121a` fatbin. No docker, no vLLM/SGLang:
-because it builds its own SASS, **the R595+ driver wall that blocks the vLLM
-recipe above does not apply** (R580+ suffices — the CUDA 13 floor). The
-author's GB10-verified cell (self-reported, not re-measured here): decode ×1
-**72.3 tok/s, TTFT 47 ms**; ×8 **281.4 tok/s aggregate**; prefill ~3.4–3.5K
-tok/s sustained 32K→256K; 256K needle PASS; **86.79 GiB resident** at the
-verified cell (ctx 524288 × slots 8 — lossless MXFP8 weights 55.18 GiB +
-shared paged-FP8 KV pool of 4.19M tokens); cold start 17m10s; 33/33 kernel
-suites. `up` runs their test suites as a gate before launch; `verify` is the
-four-stage gate (health+served name, reasoning completion with per-request
-min_p, sampler-enforced tool-call round-trip, soft image stage). Prefix
-caching is ON by default and OpenAI usage reports `cached_tokens` natively —
-LiteLLM cache-read counting works here with **no flag**. v1.04 adds an
-Anthropic-compatible `/v1/messages` (with `cache_read_input_tokens`), OpenAI
-`stop` sequences, and **thinking-off direct answers** (`reasoning_effort:
-"none"`). The engine is **single-GPU only** (TP/EP out of scope): one Spark =
-one instance; two Sparks = two replicas behind LiteLLM. `--slots` goes to 32
-(partial-spec drafting caps at 28); `--ctx 1048576` is kernel-verified but
-off the runtime cell. Caveats: v1.04 is days old, ~10 stars, from-scratch
-CUDA with no community audit yet; keyless bind by default — set `API_KEY`
-before exposing beyond localhost.
 ## Google Colab GPU runtime (cloud — the first non-Spark recipe)
 
 `recipes/deploy-colab.sh` rents an ephemeral **Google Colab GPU** and serves an
