@@ -20,8 +20,14 @@
 # tekken.json layout. License: Mistral 5 Ecosystem Open-Weight (modified MIT);
 # engine code: Apache-2.0.
 #
-# ENGINE: MiaAI-Lab nemochonk-engine (pinned tag v1.04 = 394dcc02a)
+# ENGINE: MiaAI-Lab nemochonk-engine (pinned tag v1.1 = 36b3cf2c8)
 # -------------------------------------------------------------------
+# Repo renamed 2026-12-30 to MiaAI-Lab/NemoChonk-Engine (the old
+# NemoChonk-Nano-Mistral-5-Nano-DGX-RTX-Spark URL is archived as tag
+# archive/nano-v1.04); the new repo also covers NemoChonk Flash 422B-A24B
+# (TP=2/TP=4) and RTX PRO 6000 (sm_120) — this recipe stays Nano/GB10.
+# v1.04 -> v1.1 launch contract verified unchanged: start.sh byte-identical,
+# config.sh additive only (NC_USE_SYSTEMD, WEIGHT_OVERLAY, IPv6 bind fix).
 # Why this engine and not vLLM/SGLang on GB10:
 #   * SGLang: no merged NemoChonk support (PRs #59290/#59465/#60501 open).
 #   * Upstream vLLM: merged (#75326 + Spark #75682) but its CUDA 13.2 wheels
@@ -33,18 +39,21 @@
 #     29.3 tok/s 1-user, and its fast E32 variant is lossy: 94.5% top-1).
 #   * nemochonk-engine: compiled natively for sm_121a; strict-lossless MXFP8
 #     default; measured on GB10 (author's sparkDash + kernel suites — NOT
-#     re-measured by this repo):
-#       decode x1  72.3 tok/s (TTFT 47 ms)   kernel table C=1: 71.0-79.2
-#       decode x8  281.4 tok/s aggregate     x4: 162.6, x2: 109.8
-#       decode C=32 287-291 agg (kernel table; partial-spec caps at R=28)
-#       prefill    ~3,440-3,500 tok/s sustained 32K-256K (Track B auto-on
-#                  when compute_cap==12.1: MXFP8 cuBLASLt dense GEMMs +
-#                  QMMA.SF MoE, ~22% faster prefill on GB10)
-#       256K needle PASS (TTFT 73.66 s); 4K prompt TTFT 1.27 s
-#       resident   86.79 GiB @ ctx=524288 x slots=8 (55.18 weights + 23.20
-#                  paged FP8 KV+Idx pool = 4,194,304 tok + 5.95 BF16 shadows)
-#       cold start 17m10s (on-the-fly quantization + W2StripeK32 repack)
-#       quality    33/33 kernel suites; compile: 0 warnings, 0 register spills
+#     re-measured by this repo). v1.1 re-benchmarked the SAME cell
+#     (ctx=524288 x slots=8, T=1.0, thinking on) vs v1.04:
+#       decode x1  76.4 tok/s                aggregate median +12.62%
+#       decode x8  307.3 tok/s aggregate     x4: 204.8, x2: 127.4
+#       prefill    4,852-5,334 tok/s 4K-256K median +47.37% (256K: 4,852.5)
+#       256K needle PASS (v1.04: TTFT 73.66 s; 4K TTFT 1.27 s)
+#       resident   86.79 GiB strict Track A / 81.00 GiB Track B @
+#                  ctx=524288 x slots=8 (55.18 weights + 23.20 paged FP8
+#                  KV+Idx pool = 4,194,304 tok; Track B drops the 5.95 GiB
+#                  BF16 shadows to 0.02 — start.sh enables Track B on GB10)
+#       cold start 17m10s full (on-the-fly quantization + W2StripeK32
+#                  repack, RTX Spark N1X); ~79-83 s restart reported on
+#                  GB10 with NC_KV_POOL_PAGES=8192 (smaller pool)
+#       quality    33/33 kernel suites; v1.1 adds suites 62-70I (0 failures,
+#                  0 register spills) + make test-host (4/4, no GPU)
 #   v1.03/v1.04 highlights that matter for agentic use:
 #   * tool_choice "required"/named enforced IN THE CUDA SAMPLER (v1.03):
 #     constrained [TOOL_CALLS] header, HTTP 502 on invalid/truncated tool
@@ -63,23 +72,62 @@
 #   * GDP_QUANT/TRUNK_QUANT mxfp4 = DUAL-WEIGHT decode mode (v1.03): MXFP8
 #     main weights kept for Track B prefill + optional MXFP4 decode copies
 #     (R<=32) — a decode speed/memory option, not a wholesale requant.
+#   v1.1 highlights (2026-12-30, author-reported, same cell):
+#   * Decode: rebuilt MoE W1/W2 (lower registers, 0 spills), lossless Stage-B
+#     SbTileK128 MXFP8, 12-bit BF16 SoA + fused dual gate+down (-28 graph
+#     launches), sparse dense_w2 (T<=4), fused clamped_relu2, CUDA-graph node
+#     priority + row-threshold W1 — aggregate median +12.62%.
+#   * Prefill: MAX_BATCH 16384 default + pf_tail_absorb=2048, QMMA MoE
+#     upgrades, GDP prefill pipelines (gdp_tf32/scan), sparse MQA
+#     NC_SMQA_H16_V2=2 default + DSA fast paths — median +47.37%.
+#   * Entropy-gated speculative depth K in {1,2,3} per concurrency
+#     (conf_gate_mode=2; zero-sync K=1 at B>=7), covariance-weighted PCA-256
+#     draft sidecar, NC_TUNE_FILE hot-reload tuning.
+#   * Fixed: s_inv_z draft-finalize race, draft_temp_scale bypass sites,
+#     Stage-B slice offsets, thinking_budget early-break last_slot, and the
+#     PAGED-KV PROMOTION CAP (Suite 70A) — the pool fix matters when growing
+#     the pool/ctx past the verified cell.
+#   * Untagged on main since the tag (2026-12-31 community PRs — watch for a
+#     v1.2 re-tag): structured-output fix (#110), X-API-key fix (#99), prompt
+#     logprobs (#114), tokenize/completions compat (#113), NC_GRAPH_CACHE_MAX
+#     (#116), NC_SPARK_ATTIC saved-prompt-state backing (#117), systemd-linger
+#     check + TP PCA-sidecar fail-fast (d791b4d). The pin stays on the v1.1
+#     tag; ENGINE_REF accepts any ref (a SHA works) if you want those.
 #
 # MEMORY & TOPOLOGY (author's measurements + arithmetic, not ours)
 # ------------------------------------------------------------------
-#   * SINGLE-GPU ONLY by design — multi-GPU TP/EP explicitly out of scope.
-#     ONE Spark = ONE engine instance. TWO Sparks = TWO replicas behind the
-#     LiteLLM gateway (two litellm entries, distinct ports/boxes) — that is
-#     the scale-out path for "many concurrent sessions".
+#   * ONE Spark = ONE engine instance for this recipe; TWO Sparks = TWO
+#     replicas behind the LiteLLM gateway — that is the scale-out path.
+#     (The engine repo now ships a Nano TP=2 preview — start-nano-tp2.sh,
+#     1M x 16 slots, 40,960 pages = 10.49M pooled tokens = 58.01 GiB/rank,
+#     ~91-93 GiB resident/rank, 858K needle verified — but its changelog
+#     section is "Unreleased" and it needs ConnectX-7 RDMA + NFSv4.2 between
+#     the boxes. Preview-grade; not this recipe's topology.)
 #   * Defaults = the verified cell: ctx 524288/slot x 8 slots, ~87 GiB
-#     resident of the 128 GB unified pool (~33 GiB OS headroom). The KV pool
-#     is SHARED and paged (4.19M tokens at defaults): slots cap concurrency,
-#     the pool caps total context tokens across sessions (8 long sessions x
-#     512K each, or many shorter ones).
+#     resident of the 128 GB unified pool (~33 GiB OS headroom; the Track-B
+#     prefill start.sh enables on GB10 measures 81.00 GiB). The KV pool is
+#     SHARED and paged: 256 tokens/page at 5,940 B/token (528 B FP8 sparse-
+#     MQA KV + 132 B FP8 DSA indexer, 9 layers) = 1.4502 MiB/page — 16,384
+#     pages = 4.19M tokens = 23.20 GiB at defaults. Slots cap concurrency,
+#     the pool caps total context tokens across sessions (8 long x 512K, or
+#     many shorter; COW prefix sharing fits shorter sessions without extra
+#     pages). Pool size follows MAX_SLOTS x MAX_SEQ_LEN.
+#   * 1M-context options on a 128 GB box with ~32 GiB ambient free:
+#       --ctx 1048576 --slots 4 -> pool 4.19M tok = 23.2 GiB: SAME memory as
+#         the verified cell; concurrency 8->4; each session may run 2x longer.
+#       --ctx 1048576 --slots 6 -> pool 6.29M tok = 34.8 GiB (+11.6): ~20 GiB
+#         headroom left; 6 sessions x up to 1M each.
+#       --ctx 1048576 --slots 8 -> pool 8.39M tok = 46.4 GiB (+23.2): ~9 GiB
+#         headroom — BELOW the 12 GiB OS floor. Do not.
 #   * --slots up to 32 (continuous batching, R<=32; partial spec drafting
-#     caps at 28). Aggregate beyond x8 is kernel-table territory (287-291 at
-#     C=32), not a sparkDash-verified cell.
-#   * --ctx 1048576: kernel-verified at 1M, but the RUNTIME cell is 512K —
-#     bigger windows eat the shared pool; watch `pool` and headroom.
+#     caps at 28). Aggregate beyond x8 is kernel-table territory, not a
+#     sparkDash-verified cell.
+#   * --ctx 1048576: kernel-verified at 1M (the engine README lists Nano TP=1
+#     ctx "up to 1M"), but the RUNTIME cell is 512K — pick slots so the pool
+#     stays inside budget (table above), gate the first 1M run with a long
+#     needle (the engine's own verification used 858K, on TP=2), and watch
+#     `pool` + `free -g` under load. A full 1M prefill is ~3.5 min TTFT at
+#     v1.1 speeds (~4.9-5.3K tok/s).
 #   * The GPU must otherwise be FREE: ~87 GiB resident means check_memory
 #     refuses if another server is holding the box (preflight: <= 15 GiB in
 #     use). One engine per Spark, full stop.
@@ -112,10 +160,11 @@
 #
 # HONEST CAVEATS
 # --------------
-#   * v1.04 shipped within days of this recipe (tag history v1.01-v1.04 all
-#     in the release week); ~10 stars; the GB10 numbers above are the
-#     author's self-reported sparkDash/kernel-suite measurements, not
-#     re-measured here. From-scratch CUDA = no community audit yet.
+#   * v1.1 shipped within days of v1.04 (tag history v1.01-v1.1 all in the
+#     release week; repo restructured to Nano+Flash 2026-12-30); ~154 stars
+#     as of 2027-01-01; the GB10 numbers above are the author's
+#     self-reported sparkDash/kernel-suite measurements, not re-measured
+#     here. From-scratch CUDA = no community audit yet.
 #   * This recipe has NOT been exercised against live hardware from this
 #     repo. Gates: `make test` inside `up` (their 33 kernel suites + host
 #     tests must pass before the engine launches; --no-tests overrides) and
@@ -125,10 +174,10 @@
 #     safetensors). ENGINE_TIMEOUT defaults to 1800s to cover it.
 #
 # Usage:
-#   ./deploy-nemochonk-nano.sh up                 # v1.04, mxfp8, 512K x 8 slots
+#   ./deploy-nemochonk-nano.sh up                 # v1.1, mxfp8, 512K x 8 slots
 #   ./deploy-nemochonk-nano.sh up --dry-run       # print the full plan, touch nothing
 #   ./deploy-nemochonk-nano.sh up --slots 16      # more concurrent sessions (R<=32)
-#   ./deploy-nemochonk-nano.sh up --ctx 1048576   # 1M opt-in (kernel-verified, runtime-unproven)
+#   ./deploy-nemochonk-nano.sh up --ctx 1048576 --slots 4  # 1M (pair with slots — pool math in MEMORY section)
 #   ./deploy-nemochonk-nano.sh status | verify | logs | diag | pool | down
 #
 # Env overrides: REPO_DIR, ENGINE_REF, REPO_URL, MODEL_NAME, PORT, HOST,
@@ -138,8 +187,8 @@
 
 set -euo pipefail
 
-REPO_URL="${REPO_URL:-https://github.com/MiaAI-Lab/NemoChonk-Nano-Mistral-5-Nano-DGX-RTX-Spark.git}"
-ENGINE_REF="${ENGINE_REF:-v1.04}"
+REPO_URL="${REPO_URL:-https://github.com/MiaAI-Lab/NemoChonk-Engine.git}"   # renamed 2026-12-30 (old URL archived as tag archive/nano-v1.04)
+ENGINE_REF="${ENGINE_REF:-v1.1}"   # 36b3cf2c8; any ref accepted (a SHA works — main carried untagged fixes 2026-12-31)
 REPO_DIR="${REPO_DIR:-$HOME/nemochonk-engine}"
 MODEL_NAME="${MODEL_NAME:-NemoChonk-Nano}"
 PORT="${PORT:-8888}"            # engine-native port (repo's docker recipes use 30000)
@@ -213,7 +262,7 @@ if [[ "$GDP_QUANT" == "mxfp4" && "$LM_HEAD_QUANT" != "mxfp8" ]]; then
   log "NOTE: --quant mxfp4 forces LM_HEAD_QUANT=mxfp8 (dual-weight decode mode keeps MXFP8 main weights)"
 fi
 if (( MAX_SEQ_LEN > 524288 )); then
-  log "WARN: ctx ${MAX_SEQ_LEN} exceeds the verified runtime cell (524288). 1M IS kernel-verified by the engine author, but the shared paged KV pool and OS headroom at 1M were not part of the sparkDash cell — watch 'pool' and unified-memory pressure."
+  log "WARN: ctx ${MAX_SEQ_LEN} exceeds the verified runtime cell (524288). 1M IS kernel-verified by the engine author, but the pool grows with slots x ctx (5,940 B/token, 1.4502 MiB per 256-token page): 8 slots x 1M = 46.4 GiB pool -> ~9 GiB OS headroom, below the 12 GiB floor. Pair 1M with --slots 4 (same 23.2 GiB pool as the 512K cell) or --slots 6 (+11.6 GiB, ~20 GiB headroom), then gate with a long needle."
 fi
 if [[ "$HOST" != "127.0.0.1" && "$HOST" != "localhost" && -z "${API_KEY:-}" ]]; then
   log "WARN: binding ${HOST}:${PORT} with NO API_KEY — the engine is keyless by default. Set API_KEY in the environment before 'up' if this box is reachable beyond localhost."

@@ -66,9 +66,9 @@ expect_fail() {
 }
 
 # --- 2. default dry-run -------------------------------------------------------
-check_dry_run "default dry-run (v1.04 pin, native build, verified-cell env)" \
-  "github.com/MiaAI-Lab/NemoChonk-Nano-Mistral-5-Nano-DGX-RTX-Spark.git" \
-  "v1.04" "nemochonk-engine" \
+check_dry_run "default dry-run (v1.1 pin, native build, verified-cell env)" \
+  "github.com/MiaAI-Lab/NemoChonk-Engine.git" \
+  "v1.1" "nemochonk-engine" \
   "TARGET=spark" "33 kernel suites" \
   "./start.sh" \
   "PORT=8888" "MAX_SEQ_LEN=524288" "MAX_SLOTS=8" \
