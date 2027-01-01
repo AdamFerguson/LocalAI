@@ -143,13 +143,23 @@
 #     the pool caps total context tokens across sessions (8 long x 512K, or
 #     many shorter; COW prefix sharing fits shorter sessions without extra
 #     pages). Pool size follows MAX_SLOTS x MAX_SEQ_LEN.
-#   * 1M-context options on a 128 GB box with ~32 GiB ambient free:
+#   * Pool-growth options on a 128 GB box with ~32 GiB ambient free:
+#       --ctx 786432 --slots 8 -> pool 6.29M tok = 34.8 GiB (+11.6): ~20 GiB
+#         headroom left; KEEPS 8 slots with +50% window per session — the
+#         field-preferred growth cell on v1.04 (2027-01-01). (12 slots x 512K
+#         is the same 34.8 GiB pool if concurrency is wanted over window.)
 #       --ctx 1048576 --slots 4 -> pool 4.19M tok = 23.2 GiB: SAME memory as
 #         the verified cell; concurrency 8->4; each session may run 2x longer.
 #       --ctx 1048576 --slots 6 -> pool 6.29M tok = 34.8 GiB (+11.6): ~20 GiB
 #         headroom left; 6 sessions x up to 1M each.
 #       --ctx 1048576 --slots 8 -> pool 8.39M tok = 46.4 GiB (+23.2): ~9 GiB
 #         headroom — BELOW the 12 GiB OS floor. Do not.
+#   * v1.04 caveat for ANY pool growth past 512K x 8: v1.1 fixed a paged-KV
+#     PROMOTION CAP race (Suite 70A) that v1.04 does not have. Gate growth
+#     with a long-needle test (~600-700K-token prompt with a recall question)
+#     and watch pool + free under load; KV corruption or crashes in long
+#     sessions on v1.04 are the known candidate symptom — the fix ships in
+#     v1.1, which is currently gate-blocked on GB10 field hardware.
 #   * --slots up to 32 (continuous batching, R<=32; partial spec drafting
 #     caps at 28). Aggregate beyond x8 is kernel-table territory, not a
 #     sparkDash-verified cell.
@@ -293,7 +303,7 @@ if [[ "$GDP_QUANT" == "mxfp4" && "$LM_HEAD_QUANT" != "mxfp8" ]]; then
   log "NOTE: --quant mxfp4 forces LM_HEAD_QUANT=mxfp8 (dual-weight decode mode keeps MXFP8 main weights)"
 fi
 if (( MAX_SEQ_LEN > 524288 )); then
-  log "WARN: ctx ${MAX_SEQ_LEN} exceeds the verified runtime cell (524288). 1M IS kernel-verified by the engine author, but the pool grows with slots x ctx (5,940 B/token, 1.4502 MiB per 256-token page): 8 slots x 1M = 46.4 GiB pool -> ~9 GiB OS headroom, below the 12 GiB floor. Pair 1M with --slots 4 (same 23.2 GiB pool as the 512K cell) or --slots 6 (+11.6 GiB, ~20 GiB headroom), then gate with a long needle."
+  log "WARN: ctx ${MAX_SEQ_LEN} exceeds the verified runtime cell (524288). It IS kernel-verified by the engine author up to 1M, but the pool grows with slots x ctx (5,940 B/token, 1.4502 MiB per 256-token page): at 8 slots, 768K = +11.6 GiB (~20 GiB headroom, fine) but 1M = +23.2 GiB -> ~9 GiB headroom, below the 12 GiB floor. See the MEMORY section's pool-growth table; gate any off-cell run with a long needle."
 fi
 if [[ "$HOST" != "127.0.0.1" && "$HOST" != "localhost" && -z "${API_KEY:-}" ]]; then
   log "WARN: binding ${HOST}:${PORT} with NO API_KEY — the engine is keyless by default. Set API_KEY in the environment before 'up' if this box is reachable beyond localhost."
