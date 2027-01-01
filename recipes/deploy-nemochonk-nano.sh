@@ -93,6 +93,22 @@
 #     (#116), NC_SPARK_ATTIC saved-prompt-state backing (#117), systemd-linger
 #     check + TP PCA-sidecar fail-fast (d791b4d). The pin stays on the v1.1
 #     tag; ENGINE_REF accepts any ref (a SHA works) if you want those.
+#   * DO NOT point a GB10 at main past merge 31002a1: issue #126 bisects a
+#     ~2.3x single-Spark Nano decode regression there (85-92 -> 37-39 tok/s
+#     e2e; both merge parents fast, the merge slow; 297/297 tests still pass —
+#     only speed is affected), and #122 root-causes ptxas register spills from
+#     the `_cutlass` kernel-name suffix that merge introduced (independent
+#     GB10 medians: v1.1 tag 61/152/223 tok/s at 1/4/8 users vs main
+#     30.9/43.2/46.8; the rename alone restores v1.1 speed). The v1.1 TAG is
+#     the fast, correct pin on GB10 — bisect-confirmed by two reporters
+#     (drivers 580.173.02 and 580.196.07). Watch: #124 (restore short-context
+#     split-K), #122 (spill fix), #101 (the RTX PRO 6000 v1.04->v1.1 window).
+#   * Env hygiene (2027-01-01 field report): stray NC_GDP_WY_MACRO /
+#     NC_GDP_WY_PERSIST exports in the invoking shell collide with the
+#     MX8/QMMA persistent-L2 default on GB10 — the engine's own guard calls
+#     the combination unsupported and the GDP WY test suite faulted (illegal
+#     memory access, gdp_kernels.cu:4895) under it. The recipe now warns at
+#     parse time; the repo itself never sets these knobs.
 #
 # MEMORY & TOPOLOGY (author's measurements + arithmetic, not ours)
 # ------------------------------------------------------------------
@@ -267,6 +283,9 @@ fi
 if [[ "$HOST" != "127.0.0.1" && "$HOST" != "localhost" && -z "${API_KEY:-}" ]]; then
   log "WARN: binding ${HOST}:${PORT} with NO API_KEY — the engine is keyless by default. Set API_KEY in the environment before 'up' if this box is reachable beyond localhost."
 fi
+if [[ -n "${NC_GDP_WY_MACRO:-}" || -n "${NC_GDP_WY_PERSIST:-}" ]]; then
+  log "WARN: NC_GDP_WY_MACRO / NC_GDP_WY_PERSIST are set in your environment — the engine's GDP guard (gdp_kernels.cu:3651+) flags explicit macro overrides against the MX8/QMMA persistent-L2 default (Track B, auto-on for GB10) as UNSUPPORTED, and a 2027-01-01 v1.1 test-gate run faulted with illegal memory access in the GDP WY suite (gdp_kernels.cu:4895) under exactly that combination. The repo never sets these knobs — they came from your shell. Unset them (env -u NC_GDP_WY_MACRO -u NC_GDP_WY_PERSIST ...) unless you are deliberately tuning GDP; if you must override the macro, the engine requires NC_GDP_WY_PERSIST=0 (never 1)."
+fi
 
 # ---------- preflight helpers (called only AFTER the dry-run branch) ----------
 have_git()      { command -v git >/dev/null 2>&1; }
@@ -383,12 +402,23 @@ cmd_up() {
 
   # 3. build the sm_121a fatbin (start.sh would build both arches itself if missing)
   if (( DO_BUILD )); then
-    if engine_bin && [[ "$ENGINE_REF" == "$(git -C "$REPO_DIR" describe --tags --exact-match 2>/dev/null || true)" ]]; then
+    local built_ref_file="$REPO_DIR/build/.built-ref" prev_ref=""
+    [[ -f "$built_ref_file" ]] && prev_ref="$(cat "$built_ref_file" 2>/dev/null || true)"
+    if engine_bin && [[ "$ENGINE_REF" == "$(git -C "$REPO_DIR" describe --tags --exact-match 2>/dev/null || true)" && "$prev_ref" == "$ENGINE_REF" ]]; then
       log "build/nemochonk_engine present at ${ENGINE_REF} — make will no-op if unchanged"
+    elif [[ -n "$prev_ref" && "$prev_ref" != "$ENGINE_REF" ]]; then
+      # The ref changed since the last recorded build: stale objects from the
+      # old ref can survive an incremental make and fault at runtime (the
+      # 2027-01-01 v1.04 -> v1.1 update showed a 30s "incremental" build, then
+      # an illegal memory access in the GDP suite). Clean first — a real
+      # rebuild takes minutes; that is the point.
+      log "ref changed since last build (${prev_ref} -> ${ENGINE_REF}) — make clean first (stale-object safety; expect minutes)"
+      make -C "$REPO_DIR" clean >/dev/null 2>&1 || true
     fi
     log "building engine (make TARGET=spark) — first build takes a while; incremental rebuilds are no-ops"
     make -C "$REPO_DIR" -j"$(nproc)" TARGET=spark >/dev/null 2>"${REPO_DIR}/run-build.log" \
       || { tail -20 "${REPO_DIR}/run-build.log" >&2; die "engine build failed — see ${REPO_DIR}/run-build.log (nvcc/CUDA 13? compute_cap?)"; }
+    mkdir -p "$REPO_DIR/build" && printf '%s\n' "$ENGINE_REF" > "$built_ref_file"
   fi
 
   # 4. quality gate: their 33 kernel suites + host tests must pass before launch
