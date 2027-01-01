@@ -49,9 +49,9 @@ check_absent() {
   pass "$name"
 }
 
-check_dry_run "default dry-run (NVFP4+MTP; v1.0.1 image, 0.75, ctx 512K, pool 4M ceiling, KV auto->FP4)" \
+check_dry_run "default dry-run (NVFP4+MTP; v1.0.1 image, 0.65 vendor cell, ctx 512K, pool 4M ceiling, KV auto->FP4)" \
   "--name qwen4" "lmsysorg/sglang:v1.0.1@sha256:a5e89fd8" "RadixArk/Qwen4-35B-A3B-NVFP4" \
-  "--mem-fraction-static 0.75" "--no-ple-offload-embedding" \
+  "--mem-fraction-static 0.65" "--no-ple-offload-embedding" \
   "--trust-remote-code" "--tp 1" \
   "--qsa-indexer-dtype fp8_e4m3" "--linear-attn-prefill-backend flashinfer" \
   "--linear-attn-decode-backend flashinfer" "--mamba-ssm-dtype bfloat16" \

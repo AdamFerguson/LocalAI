@@ -24,11 +24,17 @@
 # (vendor DGX Spark cell, smallest footprint — see the research table below).
 #   nvfp4 (default) RadixArk/Qwen4-35B-A3B-NVFP4 (third-party) ~44 GiB incl.
 #                  ~19 GiB PLE table. --no-ple-offload-embedding (PLE in GPU) +
-#                  mem-fraction 0.75 (~92 GiB engine budget; ~31 GB left for the
-#                  OS on a 128 GB box). 0.85 was tried and OOM'd under concurrent
-#                  multi-agent load — too thin an OS buffer; 0.75 is the proven
-#                  safe default for several agents (~32 GB free measured, no OOM).
-#                  The vendor cell is 0.65. Third-party checkpoint — unverified.
+#                  mem-fraction 0.65 (the vendor cell; ~80 GiB engine budget on
+#                  a 128 GB box). History: 0.85 OOM'd under concurrent
+#                  multi-agent load; 0.75 was the measured-safe default on the
+#                  pre-v1.0.1 stack (~32 GB free, no OOM) — but the v1.0.1 +
+#                  FP4-KV + 4M-pin cell is heavier: v1.0.1 captures PREFILL
+#                  CUDA graphs (~60 batch sizes up to bs 8192, outside the
+#                  static budget), and on sol 2027-01-01 that combination left
+#                  3 GiB available + swap in use at idle. 0.65 restores the
+#                  vendor cell; the pool is budget-sized, so expect
+#                  max_total_num_tokens to land below the 4M pin. Third-party
+#                  checkpoint — unverified.
 #   fp8            Qwen/Qwen4-35B-A3B-FP8  ~56 GiB incl. ~19 GiB PLE table. PLE
 #                  stays in unified memory; mem-fraction 0.60 (None/MTP) / 0.65
 #                  (DFlash2). Official checkpoint, verified cell, no NVMe
@@ -120,13 +126,18 @@
 # chat_template_kwargs.reasoning_effort per request ("xhigh"/"high"/"low"/"off").
 #
 # Memory: weights alone are ~44 GiB (NVFP4) against a 128 GB unified box;
-# the engine budget at 0.75 (~92 GiB) leaves ~31 GB for OS, ambient services,
-# and on-demand engine growth (KV pool, graphs, concurrent-agent activations).
-# With FP4 KV the SAME 0.75 budget holds ~4x the pool tokens — that is the
-# low-memory-pressure path: bigger pool at unchanged memfrac. To convert the
-# win into OS headroom instead, LOWER MEMFRAC (e.g. 0.60) with FP4 KV. Change
-# ONE knob per restart and re-check `free -g` — unified memory is shared with
-# the OS, and stacking knobs is the documented path to an OOM kill.
+# the engine budget at 0.65 (~80 GiB) leaves ~40 GB nominal for OS, ambient
+# services, graphs and on-demand engine growth. The nominal formula is
+# OPTIMISTIC: v1.0.1's prefill CUDA-graph ladder (~60 batch sizes) and FP4-KV
+# growth land largely OUTSIDE the static reservation — sol measured 3 GiB
+# available + swap in use at idle on 0.75 with the 4M pin (2027-01-01), vs
+# the old stack's ~31 GB nominal at the same 0.75. If `free -g` under load
+# still shows <12-15 GiB available at 0.65, the next lever is the prefill
+# graph ladder, not more KV: `--disable-prefill-cuda-graph` (or a trimmed
+# `--cuda-graph-bs-prefill`) — sol's own startup log showed ~18 GiB between
+# available_gpu_mem at pool sizing and idle free. Change ONE knob per restart
+# and re-check `free -g` — unified memory is shared with the OS, and stacking
+# knobs is the documented path to an OOM kill.
 #
 # Usage:
 #   ./deploy-qwen4.sh up                        # NVFP4 + MTP (default; vendor DGX Spark cell)
@@ -224,7 +235,7 @@ checkpoint_default_memfrac() {
   case "$CHECKPOINT" in
     fp8)   [[ "$SPECULATIVE" == "dflash2" ]] && printf '%s' "0.65" || printf '%s' "0.60" ;;
     bf16)  printf '%s' "0.70" ;;
-    nvfp4) printf '%s' "0.75" ;;
+    nvfp4) printf '%s' "0.65" ;;
   esac
 }
 checkpoint_default_model() {

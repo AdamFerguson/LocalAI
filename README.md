@@ -132,17 +132,18 @@ recipe serves it on a single Spark, TP=1, using the vendor DGX Spark cells.
 ```
 
 The default emits the vendor DGX Spark `nvfp4 × mtp` cell (RadixArk repo,
-`--no-ple-offload-embedding`, mem-fraction 0.75, NEXTN 3/1/4, FP8 QSA indexer,
-KV cache left to `auto` — which on v1.0.1 + GB10 now resolves to **FP4 KV**
-(`fp4_e4m3_block16`, sglang #55684; see the KV-dtype note below),
-FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus four stability pins
-the vendor cells leave unset: `--context-length 524288` (512K — the top of
-the measured working range on one Spark; the full 1M window OOMs under
-concurrent long sessions),
+`--no-ple-offload-embedding`, mem-fraction 0.65 — the vendor cell; 0.75
+measured too hot on the v1.0.1 stack, see Headroom below, NEXTN 3/1/4, FP8
+QSA indexer, KV cache left to `auto` — which on v1.0.1 + GB10 now resolves
+to **FP4 KV** (`fp4_e4m3_block16`, sglang #55684; see the KV-dtype note
+below), FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus four
+stability pins the vendor cells leave unset: `--context-length 524288` (512K
+— the top of the measured working range on one Spark; the full 1M window
+OOMs under concurrent long sessions),
 `--max-total-tokens 4194304` (fixed KV-pool ceiling — the real cap is the
 mem-fraction budget, since `mem-fraction-static` is a fraction of memory *free
 at startup* and the auto-sized pool swings wildly with box state; with FP4 KV
-the 0.75 budget can reach the 4M ceiling, on BF16-class KV the budget caps
+the 0.65 budget can approach the 4M ceiling, on BF16-class KV the budget caps
 below the pin),
 `--max-running-requests 16` (SGLang resets it to 48 when MTP is on and the
 flag is omitted), and `--oom-score-adj -900` (host OOM killer targets other
@@ -156,7 +157,7 @@ verified by the vendor, none re-measured in this repo):
 
 - **Quantization: NVFP4 at default, FP8/BF16 as alternatives.** NVFP4
   (`RadixArk/Qwen4-35B-A3B-NVFP4`, ~44 GiB, incl. ~19 GiB PLE) —
-  `--no-ple-offload-embedding` + mem-fraction 0.75 (~31 GB left on a 128 GB box; the proven safe default for several concurrent agents — 0.85 OOM'd under multi-agent load; the vendor cell is 0.65) — is the smallest footprint
+  `--no-ple-offload-embedding` + mem-fraction 0.65 (the vendor cell; 0.75 was the measured-safe default on the pre-v1.0.1 stack but left sol at 3 GiB available + swap in use at idle once v1.0.1's prefill CUDA-graph ladder landed outside the static budget — 2027-01-01; 0.85 OOM'd under multi-agent load) — is the smallest footprint
   (most KV headroom) but is a third-party checkpoint; quality is unverified.
   FP8 (`Qwen/Qwen4-35B-A3B-FP8`, ~56 GiB, incl. ~19 GiB PLE) — PLE in unified
   memory + mem-fraction 0.60 — is the official checkpoint (verified cell),
@@ -236,18 +237,20 @@ verified by the vendor, none re-measured in this repo):
 
 **Max concurrency.** The KV pool (printed as `max_total_num_tokens` after
 startup) is the binding constraint — the slot cap only decides admission.
-On v1.0.1 with the FP4-KV auto-default and the 0.75 budget the pool can reach
-the 4,194,304 ceiling (**~8 max-length 512K sessions**; `pool` prints the
-resolved KV dtype and the real number — trust it over both the pin and this
-estimate); typical agent sessions use far less, so more fit, and 16 slots of
-short requests (8–32K) fit comfortably. On BF16-class KV (legacy image, or an
-explicit `--kv-dtype bf16`) the budget caps below the pin and the old math
-(~2 max-length sessions at a 1M pool) still binds. The pin is a ceiling — the
+On v1.0.1 with the FP4-KV auto-default and the 0.65 budget the pool can
+approach the 4,194,304 ceiling (**~8 max-length 512K sessions at 0.75; the
+0.65 budget lands somewhat lower — `pool` prints the resolved KV dtype and
+the real number, trust it over both the pin and this estimate**); typical
+agent sessions use far less, so more fit, and 16 slots of short requests
+(8–32K) fit comfortably. On BF16-class KV (legacy image, or an explicit
+`--kv-dtype bf16`) the budget caps below the pin and the old math (~2
+max-length sessions at a 1M pool) still binds. The pin is a ceiling — the
 real cap is the mem-fraction budget. Sessions beyond the pool get rejected or
-queue; that is the pool doing its job, not a bug. The default mem-fraction 0.75
-(~31 GB to the OS) is the proven safe point for several concurrent agents —
-0.85 OOM'd under multi-agent load (too thin an OS buffer), so don't raise it
-without re-measuring `free -g` under load. For a bigger pool the lever is now
+queue; that is the pool doing its job, not a bug. The default mem-fraction
+0.65 (the vendor cell) is the safe starting point — 0.75 measured too hot on
+the v1.0.1 + FP4-KV + 4M-pin cell (sol, 2027-01-01: 3 GiB available + swap
+in use at idle), and 0.85 OOM'd under multi-agent load, so don't raise it
+without re-measuring `free -g` under load. For a bigger pool the lever is
 the KV dtype (FP4 `fp4_e4m3_block16`, gated — see above), not mem-fraction;
 the old generic `nvfp4` KV flag still crashes this model and stays refused.
 A single `--ctx 1048576` session is a quiet-box experiment: measured OOM
@@ -281,14 +284,20 @@ and the DFlash2 refusal guard. Host-level, no patch needed: pin SGLang host
 threads to the fast Cortex-X925 cores (`cpuset: 5-9,15-19` in the compose/run
 args; the A725 cores are ~2.8 GHz vs 3.9 GHz).
 
-**Headroom on a Spark.** The vendor cell leaves ~45 GiB to the OS. Raising
-mem-fraction grows the KV pool fastest toward the OS floor — the default here
-is 0.75 (~31 GB left on a 128 GB box), the proven safe point for several
-concurrent agents. 0.85 (~18 GB left) was tried and OOM'd under multi-agent
-load (luna also measured ~3.6 GB free at 0.85), so it is deliberately *not*
-the default. The script refuses anything below 12 GiB headroom, but the guard
-is optimistic —
-check `free -g` under load, not just the formula. The
+**Headroom on a Spark.** The vendor cell (0.65) leaves ~43 GiB nominal to the
+OS. Raising mem-fraction grows the KV pool fastest toward the OS floor — but
+the nominal formula is optimistic, because v1.0.1's prefill CUDA-graph ladder
+(~60 batch sizes up to bs 8192, "breakable" backend) and FP4-KV growth land
+largely OUTSIDE the static reservation: on sol 2027-01-01, 0.75 + the 4M pin
+left 3 GiB available + 1 GB of swap in use at idle, with ~18 GiB between
+`available_gpu_mem` at pool sizing and idle `free`. History: 0.75 was the
+measured-safe default on the pre-v1.0.1 stack (~31 GB free, no OOM); 0.85
+(~18 GB left) OOM'd under multi-agent load (luna measured ~3.6 GB free at
+0.85) and is deliberately *not* the default. The script refuses anything
+below 12 GiB headroom, but the guard is optimistic — check `free -g` under
+load, not just the formula. If 0.65 still shows <12–15 GiB available, the
+next lever is the prefill-graph ladder (`--disable-prefill-cuda-graph` or a
+trimmed `--cuda-graph-bs-prefill`), not more mem-fraction. The
 `--max-running-requests 16` slot count is intentionally unchanged — raise
 mem-fraction only to give the pool more room, not to buy more concurrent
 full-context sessions.
