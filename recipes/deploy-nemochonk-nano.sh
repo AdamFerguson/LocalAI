@@ -134,20 +134,22 @@
 #     ~91-93 GiB resident/rank, 858K needle verified — but its changelog
 #     section is "Unreleased" and it needs ConnectX-7 RDMA + NFSv4.2 between
 #     the boxes. Preview-grade; not this recipe's topology.)
-#   * Defaults = the verified cell: ctx 524288/slot x 8 slots, ~87 GiB
-#     resident of the 128 GB unified pool (~33 GiB OS headroom; the Track-B
-#     prefill start.sh enables on GB10 measures 81.00 GiB). The KV pool is
-#     SHARED and paged: 256 tokens/page at 5,940 B/token (528 B FP8 sparse-
-#     MQA KV + 132 B FP8 DSA indexer, 9 layers) = 1.4502 MiB/page — 16,384
-#     pages = 4.19M tokens = 23.20 GiB at defaults. Slots cap concurrency,
-#     the pool caps total context tokens across sessions (8 long x 512K, or
-#     many shorter; COW prefix sharing fits shorter sessions without extra
-#     pages). Pool size follows MAX_SLOTS x MAX_SEQ_LEN.
+#   * DEFAULTS (2027-01-01): ctx 786432/slot x 8 slots — the 768K growth
+#     cell: pool 6.29M tokens = 34.8 GiB (+11.6 over the 512K verified
+#     cell), ~20 GiB headroom left on a 128 GB box with ~32 GiB ambient
+#     free. 768K is OFF the runtime-verified cell (512K) — gate first runs
+#     with a ~600-700K needle (v1.04 caveat below). The verified cell stays
+#     one flag away: --ctx 524288 (~81-87 GiB resident, ~32 GiB headroom).
+#     The KV pool is SHARED and paged: 256 tokens/page at 5,940 B/token
+#     (528 B FP8 sparse-MQA KV + 132 B FP8 DSA indexer, 9 layers) =
+#     1.4502 MiB/page. Slots cap concurrency, the pool caps total context
+#     tokens across sessions (COW prefix sharing fits shorter sessions
+#     without extra pages). Pool size follows MAX_SLOTS x MAX_SEQ_LEN.
 #   * Pool-growth options on a 128 GB box with ~32 GiB ambient free:
 #       --ctx 786432 --slots 8 -> pool 6.29M tok = 34.8 GiB (+11.6): ~20 GiB
-#         headroom left; KEEPS 8 slots with +50% window per session — the
-#         field-preferred growth cell on v1.04 (2027-01-01). (12 slots x 512K
-#         is the same 34.8 GiB pool if concurrency is wanted over window.)
+#         headroom left; KEEPS 8 slots with +50% window per session — THE
+#         RECIPE DEFAULT since 2027-01-01. (12 slots x 512K is the same
+#         34.8 GiB pool if concurrency is wanted over window.)
 #       --ctx 1048576 --slots 4 -> pool 4.19M tok = 23.2 GiB: SAME memory as
 #         the verified cell; concurrency 8->4; each session may run 2x longer.
 #       --ctx 1048576 --slots 6 -> pool 6.29M tok = 34.8 GiB (+11.6): ~20 GiB
@@ -215,7 +217,7 @@
 #     safetensors). ENGINE_TIMEOUT defaults to 1800s to cover it.
 #
 # Usage:
-#   ./deploy-nemochonk-nano.sh up                 # v1.04, mxfp8, 512K x 8 slots
+#   ./deploy-nemochonk-nano.sh up                 # v1.04, mxfp8, 768K x 8 slots (growth cell; --ctx 524288 = verified cell)
 #   ./deploy-nemochonk-nano.sh up --dry-run       # print the full plan, touch nothing
 #   ./deploy-nemochonk-nano.sh up --slots 16      # more concurrent sessions (R<=32)
 #   ./deploy-nemochonk-nano.sh up --ctx 1048576 --slots 4  # 1M (pair with slots — pool math in MEMORY section)
@@ -234,7 +236,7 @@ REPO_DIR="${REPO_DIR:-$HOME/nemochonk-engine}"
 MODEL_NAME="${MODEL_NAME:-NemoChonk-Nano}"
 PORT="${PORT:-8888}"            # engine-native port (repo's docker recipes use 30000)
 HOST="${HOST:-0.0.0.0}"
-MAX_SEQ_LEN="${MAX_SEQ_LEN:-524288}"   # verified runtime cell (1M kernel-verified)
+MAX_SEQ_LEN="${MAX_SEQ_LEN:-786432}"   # 768K growth cell — default since 2027-01-01 (8x768K = 6.29M-token pool, 34.8 GiB, ~20 GiB headroom); --ctx 524288 = the 512K verified cell
 MAX_SLOTS="${MAX_SLOTS:-8}"            # verified aggregate cell (281.4 tok/s x8)
 GDP_QUANT="${GDP_QUANT:-mxfp8}"        # strictly lossless default
 TRUNK_QUANT="${TRUNK_QUANT:-mxfp8}"
@@ -302,8 +304,8 @@ if [[ "$GDP_QUANT" == "mxfp4" && "$LM_HEAD_QUANT" != "mxfp8" ]]; then
   LM_HEAD_QUANT="mxfp8"
   log "NOTE: --quant mxfp4 forces LM_HEAD_QUANT=mxfp8 (dual-weight decode mode keeps MXFP8 main weights)"
 fi
-if (( MAX_SEQ_LEN > 524288 )); then
-  log "WARN: ctx ${MAX_SEQ_LEN} exceeds the verified runtime cell (524288). It IS kernel-verified by the engine author up to 1M, but the pool grows with slots x ctx (5,940 B/token, 1.4502 MiB per 256-token page): at 8 slots, 768K = +11.6 GiB (~20 GiB headroom, fine) but 1M = +23.2 GiB -> ~9 GiB headroom, below the 12 GiB floor. See the MEMORY section's pool-growth table; gate any off-cell run with a long needle."
+if (( MAX_SEQ_LEN > 786432 || MAX_SLOTS * MAX_SEQ_LEN > 6291456 )); then
+  log "WARN: ctx/slots exceed the default growth envelope (768K x 8 = 6.29M-token pool, 34.8 GiB). It IS kernel-verified by the engine author up to 1M, but the pool grows with slots x ctx (5,940 B/token): 8 x 1M = 46.4 GiB -> ~9 GiB headroom, below the 12 GiB floor; 1M pairs with --slots 4 (23.2 GiB, the old 512K-cell pool) or 6 (34.8 GiB, same as the default). See the MEMORY section's pool-growth table; gate off-envelope runs with a long needle."
 fi
 if [[ "$HOST" != "127.0.0.1" && "$HOST" != "localhost" && -z "${API_KEY:-}" ]]; then
   log "WARN: binding ${HOST}:${PORT} with NO API_KEY — the engine is keyless by default. Set API_KEY in the environment before 'up' if this box is reachable beyond localhost."

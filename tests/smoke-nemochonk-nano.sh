@@ -66,12 +66,12 @@ expect_fail() {
 }
 
 # --- 2. default dry-run -------------------------------------------------------
-check_dry_run "default dry-run (v1.04 pin, native build, verified-cell env)" \
+check_dry_run "default dry-run (v1.04 pin, native build, 768K growth-cell env)" \
   "github.com/MiaAI-Lab/NemoChonk-Engine.git" \
   "v1.04" "nemochonk-engine" \
   "TARGET=spark" "33 kernel suites" \
   "./start.sh" \
-  "PORT=8888" "MAX_SEQ_LEN=524288" "MAX_SLOTS=8" \
+  "PORT=8888" "MAX_SEQ_LEN=786432" "MAX_SLOTS=8" \
   "GDP_QUANT=mxfp8" "TRUNK_QUANT=mxfp8" "LM_HEAD_QUANT=mxfp8" \
   "MTP_STEPS=3" "HTTP_WORKERS=4" "ENGINE_TIMEOUT=1800" "SMOKE_TEST=1" \
   "mistral-common[opencv]" \

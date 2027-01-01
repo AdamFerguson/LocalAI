@@ -14,7 +14,7 @@ experiment notes only.
 | `deploy-nemotron-decision.sh` | NVIDIA Nemotron 3.5 Decision 8B (decision model: state + question + options → option probabilities, no text generation) on a DGX Spark via SGLang: BF16 verified-cell default, NVFP4 opt-in, pinned nightly image with the decision stack, `/v1/decisions` verify gate, prefill-ceiling and qwen4-coexistence guidance, LoRA post-training hook. |
 | `deploy-muse-glimmer.sh` | Meta Muse Glimmer 1.5 30B (dense multimodal agentic: text+image+video, 1M+ context) on a DGX Spark via SGLang: NVFP4 + DFlash-2 drafter default (cookbook-verified image pin), BF16 opt-in, `muse` reasoning/tool parsers, replicas-not-TP topology guidance, four-stage `verify` gate. |
 | `deploy-cascade3.sh` | NVIDIA Nemotron-Labs Cascade-3 30B-A3B (hybrid Mamba/MoE agentic-coding model, ~3B active, OpenMDW-1.1) on a DGX Spark via SGLang: BF16-only default (vendor quants don't exist yet — refusal with the math), `nemotron_3` reasoning + `qwen3_coder` tool parsers, cheap-KV/long-context guidance, no-MTP note, tool-call `verify` gate. |
-| `deploy-nemochonk-nano.sh` | Mistral 5 "NemoChonk Nano" 95B-A7B Preview on a DGX Spark via **MiaAI-Lab `nemochonk-engine`** (bare-metal C++/CUDA built from scratch for the model, tag `v1.04` pin — the last GB10 field-verified tag; `v1.1` is gate-blocked on GB10 field hardware as of 2027-01-01, available via `ENGINE_REF`; repo renamed to `NemoChonk-Engine` 2026-12-30; no docker/vLLM, the local `sm_121a` build runs on R580 drivers where upstream vLLM needs R595+): lossless MXFP8 default, verified cell 524K×8 slots (author-reported v1.1 deltas: +12.6% decode / +47.4% prefill; ~81 GiB resident Track B), 1M-ctx pool math + slot guidance, test-suite gate before launch, native `cached_tokens` reporting for LiteLLM, four-stage `verify`. |
+| `deploy-nemochonk-nano.sh` | Mistral 5 "NemoChonk Nano" 95B-A7B Preview on a DGX Spark via **MiaAI-Lab `nemochonk-engine`** (bare-metal C++/CUDA built from scratch for the model, tag `v1.04` pin — the last GB10 field-verified tag; `v1.1` is gate-blocked on GB10 field hardware as of 2027-01-01, available via `ENGINE_REF`; repo renamed to `NemoChonk-Engine` 2026-12-30; no docker/vLLM, the local `sm_121a` build runs on R580 drivers where upstream vLLM needs R595+): lossless MXFP8 default, 768K×8 growth cell by default (34.8 GiB pool, ~20 GB headroom; 524K×8 verified cell one flag away; author-reported v1.1 deltas: +12.6% decode / +47.4% prefill; ~81 GiB resident Track B), 1M-ctx pool math + slot guidance, test-suite gate before launch, native `cached_tokens` reporting for LiteLLM, four-stage `verify`. |
 | `deploy-colab.sh` | Serve any open-weight model on a rented **Google Colab GPU** (the repo's first cloud recipe): headless runtime provisioning via the official google-colab-cli, configurable GPU (T4/L4/G4/H100/A100) and model, vLLM OpenAI-compatible server, SSH tunnel to localhost, compute-unit-aware. Host-side auth only — no credentials in the repo. |
 
 ### Cache reporting (LiteLLM cache-read counting)
@@ -624,14 +624,15 @@ sessions run at once (default 8 = the verified aggregate cell; `--slots` to
 32, partial-spec drafting caps at 28); the shared paged KV pool caps total
 context tokens across sessions — **pool = slots × ctx tokens at 5,940 B/token
 (528 B FP8 sparse-MQA KV + 132 B FP8 DSA indexer, 9 layers), 256 tokens/page
-at 1.4502 MiB/page**: 4.19M tokens = 23.20 GiB at defaults (eight 512K
-sessions, or many shorter — COW prefix sharing fits shorter sessions without
-extra pages). `--ctx 1048576` is kernel-verified (the engine README lists
-Nano TP=1 ctx "up to 1M") but off the runtime cell — pair it with slots so
-the pool stays inside budget: **4 slots = the same 23.2 GiB pool as today
-(concurrency 8→4, each session 2× longer); 6 slots = +11.6 GiB (~20 GiB
-headroom left); 8 slots = +23.2 GiB → ~9 GiB headroom, below the 12 GiB OS
-floor — don't.** Gate the first 1M run with a long needle (the engine's own
+at 1.4502 MiB/page**: 6.29M tokens = 34.8 GiB at the 768K default (the 512K
+verified cell: 4.19M = 23.20 GiB — eight 512K sessions, or many shorter; COW
+prefix sharing fits shorter sessions without extra pages). `--ctx 1048576` is kernel-verified (the engine README lists
+Nano TP=1 ctx "up to 1M") but above the 768K default envelope — pair it
+with slots so the pool stays inside budget: **4 slots × 1M = 23.2 GiB (the
+old 512K-cell pool — less memory than the 768K default, concurrency 8→4);
+6 slots × 1M = 34.8 GiB (same as the 768K default, ~20 GiB headroom left);
+8 slots × 1M = 46.4 GiB → ~9 GiB headroom, below the 12 GiB OS floor —
+don't.** Gate the first 1M run with a long needle (the engine's own
 verification used 858K, on TP=2) and watch `pool` + `free -g` under load; a
 full 1M prefill is ~3.5 min TTFT at v1.1 speeds. Prefix caching is ON by
 default (v1.04, `NC_DIRECT_PREFIX_CACHE=1`) and OpenAI usage reports
