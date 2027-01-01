@@ -406,13 +406,15 @@ cmd_up() {
     [[ -f "$built_ref_file" ]] && prev_ref="$(cat "$built_ref_file" 2>/dev/null || true)"
     if engine_bin && [[ "$ENGINE_REF" == "$(git -C "$REPO_DIR" describe --tags --exact-match 2>/dev/null || true)" && "$prev_ref" == "$ENGINE_REF" ]]; then
       log "build/nemochonk_engine present at ${ENGINE_REF} — make will no-op if unchanged"
-    elif [[ -n "$prev_ref" && "$prev_ref" != "$ENGINE_REF" ]]; then
-      # The ref changed since the last recorded build: stale objects from the
-      # old ref can survive an incremental make and fault at runtime (the
-      # 2027-01-01 v1.04 -> v1.1 update showed a 30s "incremental" build, then
-      # an illegal memory access in the GDP suite). Clean first — a real
-      # rebuild takes minutes; that is the point.
-      log "ref changed since last build (${prev_ref} -> ${ENGINE_REF}) — make clean first (stale-object safety; expect minutes)"
+    elif engine_bin; then
+      # Existing binary with NO recorded ref (pre-.built-ref install — e.g. a
+      # v1.04-era build carried through a v1.1 checkout) or a ref changed
+      # since the last recorded build: stale objects can survive an
+      # incremental make and fault at runtime (2027-01-01 field report: a 30s
+      # "incremental" build after the ref bump, then an illegal memory access
+      # in the GDP parity suite). Clean first — a real rebuild takes minutes;
+      # that is the point.
+      log "cleaning stale build (recorded ref: ${prev_ref:-none} -> ${ENGINE_REF}) — expect a multi-minute rebuild"
       make -C "$REPO_DIR" clean >/dev/null 2>&1 || true
     fi
     log "building engine (make TARGET=spark) — first build takes a while; incremental rebuilds are no-ops"
