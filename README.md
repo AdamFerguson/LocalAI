@@ -14,7 +14,7 @@ experiment notes only.
 | `deploy-nemotron-decision.sh` | NVIDIA Nemotron 3.5 Decision 8B (decision model: state + question + options → option probabilities, no text generation) on a DGX Spark via SGLang: BF16 verified-cell default, NVFP4 opt-in, pinned nightly image with the decision stack, `/v1/decisions` verify gate, prefill-ceiling and qwen4-coexistence guidance, LoRA post-training hook. |
 | `deploy-muse-glimmer.sh` | Meta Muse Glimmer 1.5 30B (dense multimodal agentic: text+image+video, 1M+ context) on a DGX Spark via SGLang: NVFP4 + DFlash-2 drafter default (cookbook-verified image pin), BF16 opt-in, `muse` reasoning/tool parsers, replicas-not-TP topology guidance, four-stage `verify` gate. |
 | `deploy-cascade3.sh` | NVIDIA Nemotron-Labs Cascade-3 30B-A3B (hybrid Mamba/MoE agentic-coding model, ~3B active, OpenMDW-1.1) on a DGX Spark via SGLang: BF16-only default (vendor quants don't exist yet — refusal with the math), `nemotron_3` reasoning + `qwen3_coder` tool parsers, cheap-KV/long-context guidance, no-MTP note, tool-call `verify` gate. |
-| `deploy-nemochonk-nano.sh` | Mistral 5 "NemoChonk Nano" 95B-A7B Preview on a DGX Spark via **MiaAI-Lab `nemochonk-engine`** (bare-metal C++/CUDA built from scratch for the model, tag `v1.1` pin — repo renamed to `NemoChonk-Engine` 2026-12-30; no docker/vLLM, the local `sm_121a` build runs on R580 drivers where upstream vLLM needs R595+): lossless MXFP8 default, verified cell 524K×8 slots (v1.1: +12.6% decode / +47.4% prefill vs v1.04; ~81 GiB resident Track B), 1M-ctx pool math + slot guidance, test-suite gate before launch, native `cached_tokens` reporting for LiteLLM, four-stage `verify`. |
+| `deploy-nemochonk-nano.sh` | Mistral 5 "NemoChonk Nano" 95B-A7B Preview on a DGX Spark via **MiaAI-Lab `nemochonk-engine`** (bare-metal C++/CUDA built from scratch for the model, tag `v1.04` pin — the last GB10 field-verified tag; `v1.1` is gate-blocked on GB10 field hardware as of 2027-01-01, available via `ENGINE_REF`; repo renamed to `NemoChonk-Engine` 2026-12-30; no docker/vLLM, the local `sm_121a` build runs on R580 drivers where upstream vLLM needs R595+): lossless MXFP8 default, verified cell 524K×8 slots (author-reported v1.1 deltas: +12.6% decode / +47.4% prefill; ~81 GiB resident Track B), 1M-ctx pool math + slot guidance, test-suite gate before launch, native `cached_tokens` reporting for LiteLLM, four-stage `verify`. |
 | `deploy-colab.sh` | Serve any open-weight model on a rented **Google Colab GPU** (the repo's first cloud recipe): headless runtime provisioning via the official google-colab-cli, configurable GPU (T4/L4/G4/H100/A100) and model, vLLM OpenAI-compatible server, SSH tunnel to localhost, compute-unit-aware. Host-side auth only — no credentials in the repo. |
 
 ### Cache reporting (LiteLLM cache-read counting)
@@ -571,7 +571,14 @@ above this repo's other agentic options: Intelligence Index **35.6**
 (Qwen4 21.2, Cascade-3 18.5), Cyber Index 64.4.
 
 **Engine: MiaAI-Lab `nemochonk-engine`** — a bare-metal C++17/CUDA-13 engine
-built FROM SCRATCH for this model (tag `v1.1` pin = `36b3cf2c8`; the repo was
+built FROM SCRATCH for this model (tag `v1.04` pin = `394dcc02a` — the last
+tag field-verified on the GB10 fleet; `v1.1` = `36b3cf2c8` is available via
+`ENGINE_REF` but **gate-blocked on GB10 field hardware**: three identical GDP
+parity-suite crashes (gdp_kernels.cu:4895, illegal memory access) on luna
+(driver 580.196.11) on 2027-01-01, including after a verified clean rebuild;
+the author verified v1.1 on their own machine and #126's reporter ran 297/297
+on main, so this may be machine/driver-specific — logs preserved for an
+upstream report; the repo was
 renamed to `MiaAI-Lab/NemoChonk-Engine` on 2026-12-30 — old URL archived as
 tag `archive/nano-v1.04`, and the new repo also covers NemoChonk Flash
 422B-A24B on TP=2/TP=4 + RTX PRO 6000), compiled locally as an
@@ -667,7 +674,10 @@ PCA-256 draft-head sidecar).
   and a refreshed **sojufx NVFP4** Spark repo claiming ~91 tok/s. The engine
   pin stays the only path this recipe vouches for.
 
-**Caveats:** v1.1 is days old (~154 stars as of 2027-01-01); the GB10
+**Caveats:** v1.1 is gate-blocked on GB10 field hardware (2027-01-01: repeated
+GDP-suite kernel faults on luna, driver 580.196.11; run-test.log preserved for
+an upstream report) — the default pin is v1.04 until an upstream fix or a v1.2
+re-tag. v1.1 is also days old (~154 stars as of 2027-01-01); the GB10
 numbers above are the author's self-reported sparkDash/kernel-suite
 measurements, not re-measured here; from-scratch CUDA with no community
 audit yet; 17-minute cold starts are normal (quantization + W2 repack). This

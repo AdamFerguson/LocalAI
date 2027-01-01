@@ -20,7 +20,10 @@
 # tekken.json layout. License: Mistral 5 Ecosystem Open-Weight (modified MIT);
 # engine code: Apache-2.0.
 #
-# ENGINE: MiaAI-Lab nemochonk-engine (pinned tag v1.1 = 36b3cf2c8)
+# ENGINE: MiaAI-Lab nemochonk-engine (pinned tag v1.04 = 394dcc02a — the last
+# tag field-verified on the GB10 fleet; v1.1 = 36b3cf2c8 is available via
+# ENGINE_REF but GATE-BLOCKED on GB10 field hardware — see the v1.1 STATUS
+# bullet below)
 # -------------------------------------------------------------------
 # Repo renamed 2026-12-30 to MiaAI-Lab/NemoChonk-Engine (the old
 # NemoChonk-Nano-Mistral-5-Nano-DGX-RTX-Spark URL is archived as tag
@@ -91,8 +94,9 @@
 #     v1.2 re-tag): structured-output fix (#110), X-API-key fix (#99), prompt
 #     logprobs (#114), tokenize/completions compat (#113), NC_GRAPH_CACHE_MAX
 #     (#116), NC_SPARK_ATTIC saved-prompt-state backing (#117), systemd-linger
-#     check + TP PCA-sidecar fail-fast (d791b4d). The pin stays on the v1.1
-#     tag; ENGINE_REF accepts any ref (a SHA works) if you want those.
+#     check + TP PCA-sidecar fail-fast (d791b4d). The pin stays on v1.04
+#     until the v1.1 gate-block clears (STATUS bullet below); ENGINE_REF
+#     accepts any ref (a SHA works).
 #   * DO NOT point a GB10 at main past merge 31002a1: issue #126 bisects a
 #     ~2.3x single-Spark Nano decode regression there (85-92 -> 37-39 tok/s
 #     e2e; both merge parents fast, the merge slow; 297/297 tests still pass —
@@ -109,6 +113,17 @@
 #     the combination unsupported and the GDP WY test suite faulted (illegal
 #     memory access, gdp_kernels.cu:4895) under it. The recipe now warns at
 #     parse time; the repo itself never sets these knobs.
+#   * v1.1 STATUS (2027-01-01): GATE-BLOCKED on GB10 field hardware. Three
+#     identical crashes of the GDP parity suite (gdp_kernels.cu:4895, illegal
+#     memory access) on luna (driver 580.196.11) during v1.04 -> v1.1 update
+#     attempts — including the run after a verified clean rebuild. The author
+#     verified v1.1 on their own machine (0 failures) and #126's reporter ran
+#     297/297 on main (driver 580.196.07), so this may be machine/driver-
+#     specific — but until upstream addresses it, the default pin stays v1.04
+#     (the last tag this fleet has field-verified). To retry: save
+#     run-test.log + run-build.log + nvidia-smi for an upstream report, then
+#     ENGINE_REF=v1.1 ... up (the recipe auto-cleans on the ref change).
+#     Re-evaluate at a v1.2 re-tag or an upstream fix.
 #
 # MEMORY & TOPOLOGY (author's measurements + arithmetic, not ours)
 # ------------------------------------------------------------------
@@ -190,7 +205,7 @@
 #     safetensors). ENGINE_TIMEOUT defaults to 1800s to cover it.
 #
 # Usage:
-#   ./deploy-nemochonk-nano.sh up                 # v1.1, mxfp8, 512K x 8 slots
+#   ./deploy-nemochonk-nano.sh up                 # v1.04, mxfp8, 512K x 8 slots
 #   ./deploy-nemochonk-nano.sh up --dry-run       # print the full plan, touch nothing
 #   ./deploy-nemochonk-nano.sh up --slots 16      # more concurrent sessions (R<=32)
 #   ./deploy-nemochonk-nano.sh up --ctx 1048576 --slots 4  # 1M (pair with slots — pool math in MEMORY section)
@@ -204,7 +219,7 @@
 set -euo pipefail
 
 REPO_URL="${REPO_URL:-https://github.com/MiaAI-Lab/NemoChonk-Engine.git}"   # renamed 2026-12-30 (old URL archived as tag archive/nano-v1.04)
-ENGINE_REF="${ENGINE_REF:-v1.1}"   # 36b3cf2c8; any ref accepted (a SHA works — main carried untagged fixes 2026-12-31)
+ENGINE_REF="${ENGINE_REF:-v1.04}"   # 394dcc02a; GB10 field-verified. v1.1 (36b3cf2c8) is gate-blocked on GB10 (see the v1.1 STATUS bullet) — retry with ENGINE_REF=v1.1 after an upstream fix or v1.2 re-tag.
 REPO_DIR="${REPO_DIR:-$HOME/nemochonk-engine}"
 MODEL_NAME="${MODEL_NAME:-NemoChonk-Nano}"
 PORT="${PORT:-8888}"            # engine-native port (repo's docker recipes use 30000)
@@ -284,7 +299,7 @@ if [[ "$HOST" != "127.0.0.1" && "$HOST" != "localhost" && -z "${API_KEY:-}" ]]; 
   log "WARN: binding ${HOST}:${PORT} with NO API_KEY — the engine is keyless by default. Set API_KEY in the environment before 'up' if this box is reachable beyond localhost."
 fi
 if [[ -n "${NC_GDP_WY_MACRO:-}" || -n "${NC_GDP_WY_PERSIST:-}" ]]; then
-  log "WARN: NC_GDP_WY_MACRO / NC_GDP_WY_PERSIST are set in your environment — the engine's GDP guard (gdp_kernels.cu:3651+) flags explicit macro overrides against the MX8/QMMA persistent-L2 default (Track B, auto-on for GB10) as UNSUPPORTED, and a 2027-01-01 v1.1 test-gate run faulted with illegal memory access in the GDP WY suite (gdp_kernels.cu:4895) under exactly that combination. The repo never sets these knobs — they came from your shell. Unset them (env -u NC_GDP_WY_MACRO -u NC_GDP_WY_PERSIST ...) unless you are deliberately tuning GDP; if you must override the macro, the engine requires NC_GDP_WY_PERSIST=0 (never 1)."
+  log "WARN: NC_GDP_WY_MACRO / NC_GDP_WY_PERSIST are set in your environment — the engine's GDP guard (gdp_kernels.cu:3651+) flags explicit macro overrides against the MX8/QMMA persistent-L2 default (Track B, auto-on for GB10) as unsupported; if you must override the macro, the engine requires NC_GDP_WY_PERSIST=0 (never 1). These are tuning-only knobs — unset them unless you are deliberately tuning GDP."
 fi
 
 # ---------- preflight helpers (called only AFTER the dry-run branch) ----------
@@ -402,25 +417,28 @@ cmd_up() {
 
   # 3. build the sm_121a fatbin (start.sh would build both arches itself if missing)
   if (( DO_BUILD )); then
-    local built_ref_file="$REPO_DIR/build/.built-ref" prev_ref=""
-    [[ -f "$built_ref_file" ]] && prev_ref="$(cat "$built_ref_file" 2>/dev/null || true)"
-    if engine_bin && [[ "$ENGINE_REF" == "$(git -C "$REPO_DIR" describe --tags --exact-match 2>/dev/null || true)" && "$prev_ref" == "$ENGINE_REF" ]]; then
-      log "build/nemochonk_engine present at ${ENGINE_REF} — make will no-op if unchanged"
+    local built_ref_file="$REPO_DIR/build/.built-ref" prev_sha="" cur_sha=""
+    [[ -f "$built_ref_file" ]] && prev_sha="$(cat "$built_ref_file" 2>/dev/null || true)"
+    cur_sha="$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || true)"
+    if engine_bin && [[ -n "$cur_sha" && "$prev_sha" == "$cur_sha" ]]; then
+      log "build/nemochonk_engine present at $(git -C "$REPO_DIR" log -1 --format='%h %s' 2>/dev/null || echo "$cur_sha") — make will no-op if unchanged"
     elif engine_bin; then
-      # Existing binary with NO recorded ref (pre-.built-ref install — e.g. a
-      # v1.04-era build carried through a v1.1 checkout) or a ref changed
-      # since the last recorded build: stale objects can survive an
-      # incremental make and fault at runtime (2027-01-01 field report: a 30s
-      # "incremental" build after the ref bump, then an illegal memory access
-      # in the GDP parity suite). Clean first — a real rebuild takes minutes;
-      # that is the point.
-      log "cleaning stale build (recorded ref: ${prev_ref:-none} -> ${ENGINE_REF}) — expect a multi-minute rebuild"
+      # Existing binary built from a DIFFERENT tree than HEAD, or from an
+      # UNKNOWN tree (legacy installs recorded a ref NAME in .built-ref before
+      # the SHA scheme; pre-.built-ref installs recorded nothing): stale
+      # objects can survive an incremental make and fault at runtime (2027-01-01
+      # field reports on luna: a v1.04->v1.1 transition whose GDP-parity crash
+      # persisted across attempts). Clean first — a real rebuild takes minutes;
+      # that is the point. SHA-vs-SHA comparison, NOT git describe --tags: the
+      # recipe fetches tags source-only, so no local tag ref ever exists and
+      # describe always fails — it silently forced a clean on every run.
+      log "cleaning stale build (built-from ${prev_sha:0:9} vs HEAD ${cur_sha:0:9}) — expect a multi-minute rebuild"
       make -C "$REPO_DIR" clean >/dev/null 2>&1 || true
     fi
     log "building engine (make TARGET=spark) — first build takes a while; incremental rebuilds are no-ops"
     make -C "$REPO_DIR" -j"$(nproc)" TARGET=spark >/dev/null 2>"${REPO_DIR}/run-build.log" \
       || { tail -20 "${REPO_DIR}/run-build.log" >&2; die "engine build failed — see ${REPO_DIR}/run-build.log (nvcc/CUDA 13? compute_cap?)"; }
-    mkdir -p "$REPO_DIR/build" && printf '%s\n' "$ENGINE_REF" > "$built_ref_file"
+    mkdir -p "$REPO_DIR/build" && printf '%s\n' "$cur_sha" > "$built_ref_file"
   fi
 
   # 4. quality gate: their 33 kernel suites + host tests must pass before launch
