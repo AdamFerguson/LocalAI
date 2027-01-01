@@ -9,10 +9,16 @@
 # intermediate 512. Architecture details and day-0 recipes: SGLang cookbook
 # (docs.sglang.io/cookbook/autoregressive/Qwen/Qwen4-35B-A3B).
 #
-# INSTALL CAVEAT (read first): Qwen4 is not in an SGLang release yet. The
-# cookbook's Docker path is `docker pull lmsysorg/sglang:qwen4` — this script
-# defaults to that image. The Python/source path (pull-request branch) is left
-# to the user; see the cookbook Deployment section.
+# INSTALL CAVEAT (read first): Qwen4 support landed in official SGLang
+# releases — the day-0 PR #55182 merged as split PRs, and v1.0.1 (2026-12-22)
+# is the first release with it (qwen4/qwen4_moe checkpoints load as Qwen4-Exp
+# per #55674). This script defaults to the release image
+# `lmsysorg/sglang:v1.0.1` pinned by digest (arm64 manifest on GB10). The old
+# day-0 image `lmsysorg/sglang:qwen4` (last pushed 2026-12-04) predates FP4 KV
+# and Qwen4-Exp routing — legacy only, still reachable via --image. The
+# DFlash2 hidden-state-capture taps are in NO published lmsysorg image (the
+# cookbook warning stands) — the refusal guard below covers all lmsysorg/*
+# images, day-0 or release.
 #
 # Checkpoints (separate repos, switch with --checkpoint). Default is nvfp4 + MTP
 # (vendor DGX Spark cell, smallest footprint — see the research table below).
@@ -37,33 +43,60 @@
 #   --speculative dflash2) is faster on paper (AL ~4.35 at 40K context on
 #   GB300, RadixArk model card) but requires an SGLang build with the Qwen4
 #   hidden-state-capture taps (radixark/sglang-day0-qwen4 at e5465283) that
-#   is NOT in the published lmsysorg/sglang:qwen4 image — it fails during CUDA
-#   graph capture there. The draft also runs BF16 KV (target KV falls back to
-#   BF16), and the acceptance numbers are at ~40K context, not full 1M.
+#   are in NO published lmsysorg image (day-0 `qwen4` tag or the v1.0.x
+#   releases) — it fails during CUDA graph capture there. The draft also runs
+#   BF16 KV (an FP4-KV target with a DFlash draft is supported by the engine
+#   — the draft KV is forced to BF16 — but the taps wall is unchanged), and
+#   the acceptance numbers are at ~40K context, not full 1M.
 #   Cache settings: radix cache ON (default; only tight 32GB/16GB cells
 #   disable it; RadixArk's own DFlash2 serving command disables it at 40K ctx).
 #   --context-length defaults to 524,288 (512K) — the top of the measured
 #   working range on a single Spark (512K inputs left ~5.9 GiB free; 1M is not
 #   reachable / OOMs under concurrency — dev.classmethod DGX Spark notes).
 #   Pass --ctx 1048576 to opt into the full native window on a quiet box.
-#   --max-total-tokens defaults to 1,048,576 so the KV pool is a FIXED absolute
-#   size regardless of box state: mem-fraction-static is a fraction of memory
-#   free at STARTUP, so the auto-sized pool swings wildly (measured 895k tokens
-#   on an empty box vs ~263k with another model loaded). The pin is a CEILING —
-#   the real cap is the mem-fraction budget; the engine reports the true pool
-#   as max_total_num_tokens at startup. With the pool at 1,048,576 and --ctx
-#   524288, ~2 max-length 512K sessions fit; typical agent sessions use far
-#   less, so more do. Pass --max-total-tokens "" to restore free-memory sizing.
-#   KV dtype: --kv-dtype defaults to auto (let SGLang/the checkpoint decide —
-#   the proven-safe baseline). FP8 KV (--kv-dtype fp8_e4m3) packs ~2x tokens per
-#   GB vs BF16 and is an OPT-IN for a bigger pool, but it OOM'd alongside the
-#   aggressive mem-frac/pin defaults and is unverified on GB10: the RadixArk
-#   NVFP4 checkpoint may already declare kv_cache_quant_algo=FP8 (so auto could
-#   already be fp8 — a no-op), and SM121 excludes the QSA FP8-KV FlashInfer/trtllm
-#   decode route (sglang #36806), so it may fall back to paged-attention (correct,
-#   decode tok/s can drop). Do NOT use nvfp4 for KV (refused below): it crashes
-#   Qwen4-35B-A3B during decode graph capture. Gate any --kv-dtype change on
-#   `./deploy-qwen4.sh verify`. The "native NVFP4" is the WEIGHTS, not the KV.
+#   --max-total-tokens defaults to 4,194,304 so the KV pool has a FIXED
+#   absolute ceiling regardless of box state: mem-fraction-static is a fraction
+#   of memory free at STARTUP, so the auto-sized pool swings wildly (measured
+#   895k tokens on an empty box vs ~263k with another model loaded, BF16-class
+#   KV). The pin is a CEILING — the real cap is the mem-fraction budget; the
+#   engine reports the true pool as max_total_num_tokens at startup. On v1.0.1
+#   with FP4 KV the 0.75 budget can reach the 4M ceiling (~8 max-length 512K
+#   sessions); on BF16-class KV the budget caps below the pin and the old
+#   math (~2 max-length sessions at a 1M pool) still binds. Pass
+#   --max-total-tokens "" to restore free-memory sizing.
+#   KV dtype: --kv-dtype defaults to auto — and on v1.0.1 + GB10 that now
+#   resolves to FP4 KV. sglang #55684 (merged 2026-12-15, in v1.0.1) added
+#   --kv-cache-dtype fp4_e4m3_block16 for Qwen4 QSA: Qwen4 was TRAINED with
+#   FP4 KV (block-16 E2M1 + E4M3 scales), the pool stores ~1/4 the BF16 bytes
+#   per token, and the Qwen4-Exp override defaults to it on Blackwell when
+#   the checkpoint declares no KV recipe. The gate is is_blackwell =
+#   capability major {10,11,12} — GB10 is (12,1), so it qualifies; the
+#   RadixArk NVFP4 checkpoint declares NO kv_cache_quant_algo (verified in
+#   its config.json — the only FP8 entry is the PLE embedding WEIGHTS), so
+#   auto is not suppressed. Startup log to confirm: "Use fp4_e4m3_block16 KV
+#   cache by default for Qwen4 on Blackwell" (cmd_pool reports it).
+#     GB10 decode caveat — why this needs gating, not a flag flip: the fast
+#   trtllm-gen sparse-decode route is SM100/SM120-exact only and explicitly
+#   EXCLUDES SM121 ("silently corrupts long-context decode on SM121/GB10",
+#   #36806 lineage), and the FP4 fast-decode kernel is SM120-only. On GB10
+#   the FP4/FP8 pool is read through the packed varlen fallback with
+#   dequant-to-BF16-scratch — correct by design, decode tok/s unmeasured.
+#   One backend path also raises NotImplementedError("FP4 QSA KV is read
+#   back from the cache") — multi-turn/prefix-reuse (radix cache is ON) must
+#   be exercised, not assumed.
+#     Gate any KV-dtype run on: (1) the FP4 default line + max_total_num_tokens
+#   in the startup log, (2) a >=120K-token needle test (this chip's corruption
+#   history lives at long context), (3) multi-turn prefix reuse, (4) decode
+#   tok/s measured against the BF16-class baseline, (5) free -g under load —
+#   i.e. `./deploy-qwen4.sh verify` plus the long-context and prefix checks.
+#     Fallback ladder: --kv-dtype fp8_e4m3 (half of BF16, no FP4 read-back
+#   guard) -> bf16/auto on the legacy day-0 image. Do NOT use the nvfp4 KV
+#   FLAG (refused below): the old generic --kv-cache-dtype nvfp4 path still
+#   crashes decode graph capture — it is a different dtype from the new
+#   Qwen4-native fp4_e4m3_block16. The "native NVFP4" is the WEIGHTS, not KV.
+#     Watch (open, not merged): #55441 defaults mamba_full_memory_ratio
+#   0.9->0.4 for Qwen4-Exp — measured +35.7% KV pool on B300; Qwen4's GDN
+#   state is the other big hybrid-pool consumer and stacks with this.
 #   --max-running-requests: SGLang resets it to 48 when MTP is on and the flag
 #   is unset (vendor warning) — always passed explicitly (default 16).
 #   --oom-score-adj defaults to -900 so the host OOM killer targets other
@@ -89,8 +122,11 @@
 # Memory: weights alone are ~44 GiB (NVFP4) against a 128 GB unified box;
 # the engine budget at 0.75 (~92 GiB) leaves ~31 GB for OS, ambient services,
 # and on-demand engine growth (KV pool, graphs, concurrent-agent activations).
-# Change ONE knob per restart and re-check `free -g` — unified memory is
-# shared with the OS, and stacking knobs is the documented path to an OOM kill.
+# With FP4 KV the SAME 0.75 budget holds ~4x the pool tokens — that is the
+# low-memory-pressure path: bigger pool at unchanged memfrac. To convert the
+# win into OS headroom instead, LOWER MEMFRAC (e.g. 0.60) with FP4 KV. Change
+# ONE knob per restart and re-check `free -g` — unified memory is shared with
+# the OS, and stacking knobs is the documented path to an OOM kill.
 #
 # Usage:
 #   ./deploy-qwen4.sh up                        # NVFP4 + MTP (default; vendor DGX Spark cell)
@@ -100,6 +136,9 @@
 #                                               (see README + the script's refusal guard)
 #   ./deploy-qwen4.sh up --speculative none     # no speculative decoding
 #   ./deploy-qwen4.sh up --ctx 1048576          # full 1M context (opt-in; OOMs under concurrency)
+#   ./deploy-qwen4.sh up --kv-dtype fp4_e4m3_block16  # explicit FP4 KV (auto already picks it on v1.0.1)
+#   ./deploy-qwen4.sh up --kv-dtype fp8_e4m3   # middle fallback (half of BF16, no FP4 read-back guard)
+#   ./deploy-qwen4.sh up --image lmsysorg/sglang:qwen4  # legacy day-0 image (pre-FP4-KV)
 #   ./deploy-qwen4.sh up --mtp-steps 2          # MTP-2 (NEXTN 2/1/3) — see header
 #   ./deploy-qwen4.sh up --env SGLANG_FOO=1     # extra container env (repeatable)
 #   ./deploy-qwen4.sh up --text-only            # disable multimodal serving
@@ -116,7 +155,10 @@ NAME="${NAME:-qwen4}"
 SERVED_NAME="${SERVED_NAME:-qwen4-35b-a3b}"
 PORT="${PORT:-30000}"
 CTX="${CTX:-524288}"
-IMAGE="${IMAGE:-lmsysorg/sglang:qwen4}"
+# v1.0.1 = first release with Qwen4 (as Qwen4-Exp) + FP4 KV; multi-arch index
+# digest pinned so a moved tag can't silently change kernels. The arm64
+# manifest on GB10 is sha256:f5dadc3465011967c98900d007ee02ae39e760fe1f79c788dfeebc9f4ca41af3.
+IMAGE="${IMAGE:-lmsysorg/sglang:v1.0.1@sha256:a5e89fd879e37fe08dedf8f764c3a9af54a018350b5e316b73f4dea3942f1850}"
 CHECKPOINT="${CHECKPOINT:-nvfp4}"
 SPECULATIVE="${SPECULATIVE:-mtp}"
 ACK_DFLASH2_TAPS="${ACK_DFLASH2_TAPS:-0}"
@@ -130,10 +172,10 @@ MAX_RUNNING="${MAX_RUNNING:-16}"
 WAIT="${WAIT:-1800}"
 METRICS="${METRICS:-1}"
 MULTIMODAL="${MULTIMODAL:-1}"
-MAX_TOTAL_TOKENS="${MAX_TOTAL_TOKENS-1048576}"   # explicit empty disables the pin
+MAX_TOTAL_TOKENS="${MAX_TOTAL_TOKENS-4194304}"   # FP4-KV-class ceiling; explicit empty disables the pin
 OOM_SCORE_ADJ="${OOM_SCORE_ADJ:--900}"
 MTP_STEPS="${MTP_STEPS:-3}"
-KV_DTYPE="${KV_DTYPE:-auto}"   # auto = SGLang/checkpoint default; fp8_e4m3/bf16 are opt-ins
+KV_DTYPE="${KV_DTYPE:-auto}"   # auto = FP4 KV on v1.0.1+GB10 (see header); fp4_e4m3_block16/fp8_e4m3/bf16 opt-ins
 EXTRA_ENV=()
 DRY_RUN=0
 
@@ -208,22 +250,25 @@ case "$MTP_STEPS" in
   *) die "--mtp-steps must be 1|2|3 (got '$MTP_STEPS')" ;;
 esac
 
-# nvfp4 KV crashes this model during decode CUDA-graph capture (open sglang bug).
+# The old generic nvfp4 KV path crashes this model during decode CUDA-graph
+# capture (open sglang bug) — distinct from the Qwen4-native fp4_e4m3_block16.
 case "$KV_DTYPE" in
-  nvfp4) die "--kv-dtype nvfp4 crashes Qwen4-35B-A3B during decode CUDA-graph capture — use fp8_e4m3 (default), bf16, or auto" ;;
+  nvfp4) die "--kv-dtype nvfp4 (the old generic path) crashes Qwen4-35B-A3B during decode graph capture — use auto (FP4 KV on v1.0.1), fp8_e4m3, or bf16; the Qwen4-native FP4 dtype is fp4_e4m3_block16" ;;
 esac
 
-# DFlash2 guard: the hidden-state capture taps are not in the published image.
+# DFlash2 guard: the hidden-state capture taps are in NO published lmsysorg
+# image (day-0 or release) — they need the radixark/sglang-day0-qwen4 build.
 if [[ "$SPECULATIVE" == "dflash2" ]]; then
   if [[ "$CHECKPOINT" == "bf16" ]]; then
     die "no bf16 + dflash2 cell on DGX Spark (the vendor matrix has dflash2 on fp8/nvfp4 only) — use --checkpoint nvfp4 or --checkpoint fp8"
   fi
-  if [[ "$IMAGE" == "lmsysorg/sglang:qwen4" && "$ACK_DFLASH2_TAPS" != "1" ]]; then
+  if [[ "$IMAGE" == lmsysorg/sglang* && "$ACK_DFLASH2_TAPS" != "1" ]]; then
     cat >&2 <<'ERR'
 error: --speculative dflash2 needs an SGLang build that captures the Qwen4
-DFlash taps (radixark/sglang-day0-qwen4 at e5465283 — not the published
-lmsysorg/sglang:qwen4 image). The draft also runs BF16 KV (target KV falls
-back to BF16), and acceptance numbers are at ~40K context, not full 1M.
+DFlash taps (radixark/sglang-day0-qwen4 at e5465283 — no published lmsysorg
+image has them, day-0 `qwen4` tag or the v1.0.x releases). The draft runs
+BF16 KV (an FP4-KV target is supported — the draft KV is forced to BF16),
+and acceptance numbers are at ~40K context, not full 1M.
 
 To proceed: build or pull that build and set --image / IMAGE, and pass
 --ack-dflash2-taps. If you intend to run it on the published image, expect a
@@ -417,6 +462,11 @@ cmd_up() {
 
 cmd_pool() {
   docker logs "$NAME" 2>&1 | grep -aoE 'context_len=[0-9]+|max_total_num_tokens=[0-9]+' | tail -2 || true
+  # KV dtype resolution: v1.0.1 logs the FP4-KV auto-default for Qwen4 on
+  # Blackwell (incl. GB10/SM121); older builds log nothing here.
+  local kvline
+  kvline=$(docker logs "$NAME" 2>&1 | grep -aE 'Use fp4_e4m3_block16 KV cache by default|kv_cache_dtype=fp4_e4m3_block16|kv_cache_dtype.*fp4' | tail -1)
+  [[ -n "$kvline" ]] && echo "KV dtype: ${kvline:0:160}"
   local pool
   pool=$(docker logs "$NAME" 2>&1 | grep -aoE 'max_total_num_tokens=[0-9]+' | tail -1 | cut -d= -f2)
   [[ -z "$pool" ]] && return 0

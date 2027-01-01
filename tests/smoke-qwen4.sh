@@ -49,8 +49,8 @@ check_absent() {
   pass "$name"
 }
 
-check_dry_run "default dry-run (NVFP4+MTP; 0.75 safe, ctx 512K, pool 1M, KV auto)" \
-  "--name qwen4" "lmsysorg/sglang:qwen4" "RadixArk/Qwen4-35B-A3B-NVFP4" \
+check_dry_run "default dry-run (NVFP4+MTP; v1.0.1 image, 0.75, ctx 512K, pool 4M ceiling, KV auto->FP4)" \
+  "--name qwen4" "lmsysorg/sglang:v1.0.1@sha256:a5e89fd8" "RadixArk/Qwen4-35B-A3B-NVFP4" \
   "--mem-fraction-static 0.75" "--no-ple-offload-embedding" \
   "--trust-remote-code" "--tp 1" \
   "--qsa-indexer-dtype fp8_e4m3" "--linear-attn-prefill-backend flashinfer" \
@@ -59,7 +59,7 @@ check_dry_run "default dry-run (NVFP4+MTP; 0.75 safe, ctx 512K, pool 1M, KV auto
   "--speculative-algorithm NEXTN" "--speculative-num-steps 3" \
   "--speculative-eagle-topk 1" "--speculative-num-draft-tokens 4" \
   "--context-length 524288" "--max-running-requests 16" \
-  "--max-total-tokens 1048576" "--oom-score-adj -900" "--kv-cache-dtype auto" \
+  "--max-total-tokens 4194304" "--oom-score-adj -900" "--kv-cache-dtype auto" \
   "--enable-multimodal" "--enable-cache-report" \
   -- "$ROOT/$RECIPE" up --dry-run
 
@@ -124,7 +124,7 @@ refuse "unknown flag refused" "unknown flag" \
 refuse "bad checkpoint refused" "--checkpoint must be" \
   "$ROOT/$RECIPE" up --checkpoint fp9 --dry-run
 
-refuse "DFlash2 on the published image is refused" "Qwen4" \
+refuse "DFlash2 on any published lmsysorg image is refused" "Qwen4" \
   "$ROOT/$RECIPE" up --speculative dflash2 --dry-run
 
 refuse "bf16 + DFlash2 (unsupported cell) is refused" "no bf16 + dflash2 cell" \
@@ -138,6 +138,18 @@ refuse "bad mtp-steps refused" "--mtp-steps must be" \
 
 refuse "nvfp4 KV refused (crashes this model)" "crashes Qwen4-35B-A3B" \
   "$ROOT/$RECIPE" up --kv-dtype nvfp4 --dry-run
+
+check_dry_run "--kv-dtype fp4_e4m3_block16 passthrough (Qwen4-native FP4 KV)" \
+  "--kv-cache-dtype fp4_e4m3_block16" \
+  -- "$ROOT/$RECIPE" up --kv-dtype fp4_e4m3_block16 --dry-run
+
+check_dry_run "--kv-dtype fp8_e4m3 passthrough (middle fallback)" \
+  "--kv-cache-dtype fp8_e4m3" \
+  -- "$ROOT/$RECIPE" up --kv-dtype fp8_e4m3 --dry-run
+
+check_dry_run "legacy day-0 image still reachable via --image" \
+  "lmsysorg/sglang:qwen4" \
+  -- "$ROOT/$RECIPE" up --image lmsysorg/sglang:qwen4 --dry-run
 
 check_dry_run "--kv-dtype bf16 override (lossless fallback)" "--kv-cache-dtype bf16" \
   -- "$ROOT/$RECIPE" up --kv-dtype bf16 --dry-run

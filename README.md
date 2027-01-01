@@ -10,7 +10,7 @@ experiment notes only.
 |--------|--------------|
 | `deploy-inkling.sh` | Serve Thinking Machines' Inkling-2-Mini (looped MoE) on a DGX Spark with SGLang: single-replica TP=1 topology, tuned page-size, MoE fusion, optional DSpark or DFlash 2 speculative decoding. |
 | `deploy-lingsante.sh` | Research recipe for InclusionAI's LingSante-3.1-flash (560B MoE, 25B active, medical) on a 2× DGX Spark setup: refuses the vendor MXFP4 path that cannot fit, serves the one viable single-Spark profile (vcruz305 SAGE REXL3 1.51 bpw pack, ~106 GiB resident), and is honest about what is and is not proven. |
-| `deploy-qwen4.sh` | Qwen4-35B-A3B (Qwen's hybrid GDN + QSA MoE, 1M context) on a DGX Spark via SGLang: the vendor DGX Spark cells (NVFP4+MTP default, optional FP8 official, optional BF16 max-fidelity; gated opt-in DFlash2), explicit `--max-running-requests`, honest caveats. |
+| `deploy-qwen4.sh` | Qwen4-35B-A3B (Qwen's hybrid GDN + QSA MoE, 1M context) on a DGX Spark via SGLang v1.0.1 (first release with Qwen4): the vendor DGX Spark cells (NVFP4+MTP default, optional FP8 official, optional BF16 max-fidelity; gated opt-in DFlash2), FP4 KV pool via the merged `fp4_e4m3_block16` auto-default (GB10-gated, verify before trusting), explicit `--max-running-requests`, honest caveats. |
 | `deploy-nemotron-decision.sh` | NVIDIA Nemotron 3.5 Decision 8B (decision model: state + question + options → option probabilities, no text generation) on a DGX Spark via SGLang: BF16 verified-cell default, NVFP4 opt-in, pinned nightly image with the decision stack, `/v1/decisions` verify gate, prefill-ceiling and qwen4-coexistence guidance, LoRA post-training hook. |
 | `deploy-muse-glimmer.sh` | Meta Muse Glimmer 1.5 30B (dense multimodal agentic: text+image+video, 1M+ context) on a DGX Spark via SGLang: NVFP4 + DFlash-2 drafter default (cookbook-verified image pin), BF16 opt-in, `muse` reasoning/tool parsers, replicas-not-TP topology guidance, four-stage `verify` gate. |
 | `deploy-cascade3.sh` | NVIDIA Nemotron-Labs Cascade-3 30B-A3B (hybrid Mamba/MoE agentic-coding model, ~3B active, OpenMDW-1.1) on a DGX Spark via SGLang: BF16-only default (vendor quants don't exist yet — refusal with the math), `nemotron_3` reasoning + `qwen3_coder` tool parsers, cheap-KV/long-context guidance, no-MTP note, tool-call `verify` gate. |
@@ -109,10 +109,12 @@ Qwen4-35B-A3B is Qwen's next-generation hybrid architecture: 40 layers of
 Gated DeltaNet linear attention interleaved 3:1 with Qwen Sparse Attention,
 256 routed experts (top-8) + 1 shared expert, hyper-connections, n-gram
 embeddings, an in-checkpoint MTP layer, and a 1M-token native context. It is
-**not in an SGLang release yet** — the supported path is the
-`lmsysorg/sglang:qwen4` docker image (see the SGLang cookbook, Deployment
-section). The recipe serves it on a single Spark, TP=1, using the vendor DGX
-Spark cells.
+now in an official SGLang release — the day-0 PR (#55182) merged as split PRs
+and **v1.0.1 (2026-12-22)** is the first release with it (qwen4/qwen4_moe
+checkpoints load as Qwen4-Exp per #55674). The recipe defaults to the digest-
+pinned `lmsysorg/sglang:v1.0.1` image; the old day-0 `lmsysorg/sglang:qwen4`
+tag (last pushed 2026-12-04, pre-FP4-KV) stays reachable via `--image`. The
+recipe serves it on a single Spark, TP=1, using the vendor DGX Spark cells.
 
 ```bash
 ./recipes/deploy-qwen4.sh up                   # NVFP4 + MTP (default; vendor DGX Spark cell)
@@ -122,6 +124,8 @@ Spark cells.
 ./recipes/deploy-qwen4.sh up --speculative dflash2 --image <custom-build> --ack-dflash2-taps
                                                 # DFlash2 — opt-in, requires custom SGLang build
 ./recipes/deploy-qwen4.sh up --ctx 1048576     # full 1M window (opt-in; OOMs under concurrency)
+./recipes/deploy-qwen4.sh up --kv-dtype fp8_e4m3        # middle KV fallback (half of BF16)
+./recipes/deploy-qwen4.sh up --image lmsysorg/sglang:qwen4  # legacy day-0 image (pre-FP4-KV)
 ./recipes/deploy-qwen4.sh up --mtp-steps 2     # MTP-2 (NEXTN 2/1/3) under heavy concurrency
 ./recipes/deploy-qwen4.sh up --env SGLANG_FOO=1  # extra container env (repeatable)
 ./recipes/deploy-qwen4.sh up --dry-run
@@ -129,14 +133,17 @@ Spark cells.
 
 The default emits the vendor DGX Spark `nvfp4 × mtp` cell (RadixArk repo,
 `--no-ple-offload-embedding`, mem-fraction 0.75, NEXTN 3/1/4, FP8 QSA indexer,
-KV cache left to `auto` (`--kv-dtype fp8_e4m3` is an opt-in — see below),
+KV cache left to `auto` — which on v1.0.1 + GB10 now resolves to **FP4 KV**
+(`fp4_e4m3_block16`, sglang #55684; see the KV-dtype note below),
 FlashInfer GDN, BF16 mamba state, `qwen4` parsers) plus four stability pins
 the vendor cells leave unset: `--context-length 524288` (512K — the top of
 the measured working range on one Spark; the full 1M window OOMs under
 concurrent long sessions),
-`--max-total-tokens 1048576` (fixed KV pool — a ceiling; the real cap is the
+`--max-total-tokens 4194304` (fixed KV-pool ceiling — the real cap is the
 mem-fraction budget, since `mem-fraction-static` is a fraction of memory *free
-at startup* and the auto-sized pool swings wildly with box state),
+at startup* and the auto-sized pool swings wildly with box state; with FP4 KV
+the 0.75 budget can reach the 4M ceiling, on BF16-class KV the budget caps
+below the pin),
 `--max-running-requests 16` (SGLang resets it to 48 when MTP is on and the
 flag is omitted), and `--oom-score-adj -900` (host OOM killer targets other
 containers first). `--ctx 1048576` opts back into the full native window on a
@@ -168,9 +175,12 @@ verified by the vendor, none re-measured in this repo):
   `--speculative dflash2`) is fastest on paper (acceptance length ~4.35 pooled,
   thinking-on, T=1.0, on **GB300**) but has three honest caveats:
   (1) it needs an SGLang build that captures the Qwen4 DFlash taps
-  (`radixark/sglang-day0-qwen4` at `e5465283`) — **not** the published
-  `lmsysorg/sglang:qwen4` image; on it, startup dies during CUDA graph capture.
-  (2) the draft runs BF16 KV (target KV falls back to BF16, not FP4).
+  (`radixark/sglang-day0-qwen4` at `e5465283`) — **no** published lmsysorg
+  image has them (day-0 `qwen4` tag or the v1.0.x releases); on those, startup
+  dies during CUDA graph capture.
+  (2) the draft runs BF16 KV (an FP4-KV target with a DFlash draft is
+  supported by the engine — the draft KV is forced to BF16 — but the taps
+  wall is unchanged).
   (3) the acceptance numbers are at **~40K context**, not full 1M. The script
   refuses the default image unless `--ack-dflash2-taps` is passed with an
   explicit custom `--image`; the draft pulls `RadixArk/Qwen4-35B-A3B-Dflash2`
@@ -185,17 +195,40 @@ verified by the vendor, none re-measured in this repo):
   reachable — dev.classmethod). The engine reports its actual KV pool at
   startup; check that line before trusting concurrent sessions, and adjust
   `--memfrac`/`--ctx`/`--max-total-tokens` if you need more.
-- **KV dtype: `--kv-dtype auto` by default (let SGLang/the checkpoint decide).**
-  The proven-safe baseline. FP8 KV (`--kv-dtype fp8_e4m3`) packs ~2× the tokens
-  per GB vs BF16 and is an opt-in for a bigger pool, but it OOM'd alongside the
-  aggressive mem-fraction/pin defaults and is unverified on GB10: the RadixArk
-  NVFP4 checkpoint may already declare `kv_cache_quant_algo: FP8` (so `auto`
-  could already be FP8 — a no-op), and SM121 excludes the QSA FP8-KV
-  FlashInfer/trtllm decode route (sglang #36806), so it may fall back to
-  paged-attention (correct, decode tok/s can drop). Gate any change on `verify`.
-  Do NOT use `nvfp4` for KV — the recipe refuses it: an open sglang bug crashes
-  Qwen4-35B-A3B under `--kv-cache-dtype nvfp4` during decode graph capture. The
-  model's "native NVFP4" is the routed-expert WEIGHTS, not KV.
+- **KV dtype: `--kv-dtype auto` by default — and on v1.0.1 + GB10 that now
+  resolves to FP4 KV.** sglang #55684 (merged 2026-12-15, in v1.0.1) added
+  `--kv-cache-dtype fp4_e4m3_block16` for Qwen4 QSA: Qwen4 was *trained* with
+  FP4 KV (block-16 E2M1 + E4M3 scales), so the format matches training and
+  the pool stores ~¼ of the BF16 bytes per token — a ~4× bigger pool at the
+  same mem-fraction, or the same pool at a lower memfrac (more OS headroom).
+  The Qwen4-Exp override defaults to it on Blackwell when the checkpoint
+  declares no KV recipe; the gate is `is_blackwell` = capability major
+  {10, 11, 12}, and GB10 is (12, 1) — it qualifies. The RadixArk NVFP4
+  checkpoint declares **no** `kv_cache_quant_algo` (verified in its
+  config.json — the only FP8 entry is the PLE embedding *weights*), so `auto`
+  is not suppressed. Confirm in the startup log: "Use fp4_e4m3_block16 KV
+  cache by default for Qwen4 on Blackwell" (`pool` reports it).
+  **The GB10 catch — why this is gated, not just flipped:** the fast
+  trtllm-gen sparse-decode route is SM100/SM120-exact only and explicitly
+  EXCLUDES SM121 ("silently corrupts long-context decode on SM121/GB10",
+  #36806 lineage), and the FP4 fast-decode kernel is SM120-only. On GB10 the
+  FP4/FP8 pool is read through the packed varlen fallback with
+  dequant-to-BF16-scratch — correct by design, decode tok/s unmeasured. One
+  backend path raises `NotImplementedError("FP4 QSA KV is read back from the
+  cache")`, so multi-turn/prefix-reuse (radix cache is ON) must be exercised.
+  Gate any KV-dtype run on: the FP4 default line + `max_total_num_tokens`, a
+  ≥120K-token needle test (this chip's corruption history lives at long
+  context), multi-turn prefix reuse, decode tok/s vs the BF16-class baseline,
+  and `free -g` under load. Fallback ladder: `--kv-dtype fp8_e4m3` (½ of
+  BF16, no FP4 read-back guard) → `bf16`/`auto` on the legacy day-0 image.
+  Do NOT use the `nvfp4` KV *flag* — the recipe refuses it: the old generic
+  `--kv-cache-dtype nvfp4` path still crashes Qwen4-35B-A3B during decode
+  graph capture. It is a different dtype from the Qwen4-native
+  `fp4_e4m3_block16`; the model's "native NVFP4" is the routed-expert WEIGHTS,
+  not KV. Watch (open, not merged): #55441 defaults
+  `mamba_full_memory_ratio` 0.9→0.4 for Qwen4-Exp — measured +35.7% KV pool
+  on B300; Qwen4's GDN state is the other big hybrid-pool consumer and stacks
+  with this.
 - **`--max-running-requests`: explicit 16 (default).** SGLang resets it to 48
   when MTP is on and the flag is omitted. Drop toward 4 on tight boxes (the
   32 GB RTX 5090 MTP cell uses 4). **16 slots reflect only the slot cap, not
@@ -203,17 +236,22 @@ verified by the vendor, none re-measured in this repo):
 
 **Max concurrency.** The KV pool (printed as `max_total_num_tokens` after
 startup) is the binding constraint — the slot cap only decides admission.
-With the defaults (pool pinned 1,048,576, ctx 524288) the pool holds **~2
-max-length 512K sessions**; typical agent sessions use far less, so more fit,
-and 16 slots of short requests (8–32K) fit comfortably. The pin is a ceiling —
-the real cap is the mem-fraction budget, so trust the engine's reported
-`max_total_num_tokens` over the pin. Sessions beyond the pool get rejected or
+On v1.0.1 with the FP4-KV auto-default and the 0.75 budget the pool can reach
+the 4,194,304 ceiling (**~8 max-length 512K sessions**; `pool` prints the
+resolved KV dtype and the real number — trust it over both the pin and this
+estimate); typical agent sessions use far less, so more fit, and 16 slots of
+short requests (8–32K) fit comfortably. On BF16-class KV (legacy image, or an
+explicit `--kv-dtype bf16`) the budget caps below the pin and the old math
+(~2 max-length sessions at a 1M pool) still binds. The pin is a ceiling — the
+real cap is the mem-fraction budget. Sessions beyond the pool get rejected or
 queue; that is the pool doing its job, not a bug. The default mem-fraction 0.75
 (~31 GB to the OS) is the proven safe point for several concurrent agents —
 0.85 OOM'd under multi-agent load (too thin an OS buffer), so don't raise it
-without re-measuring `free -g` under load. Not the KV dtype for a bigger pool
-(nvfp4 KV crashes this model). A single `--ctx 1048576` session is a quiet-box
-experiment: measured OOM territory under real concurrency.
+without re-measuring `free -g` under load. For a bigger pool the lever is now
+the KV dtype (FP4 `fp4_e4m3_block16`, gated — see above), not mem-fraction;
+the old generic `nvfp4` KV flag still crashes this model and stays refused.
+A single `--ctx 1048576` session is a quiet-box experiment: measured OOM
+territory under real concurrency.
 
 **Guardrails:** mem-fraction leaves ≥12 GiB of unified memory to the OS and ambient
 services or the script refuses to start. Change one knob per restart; unified
